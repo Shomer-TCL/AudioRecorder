@@ -52,7 +52,6 @@ import com.dimowner.audiorecorder.v2.analytics.AnalyticsTracker
 import com.dimowner.audiorecorder.v2.analytics.RecordingStartFailure
 import com.dimowner.audiorecorder.v2.analytics.RecordingStartFailureReason
 import com.dimowner.audiorecorder.v2.DefaultValues
-import com.dimowner.audiorecorder.v2.app.HomeActivity
 import com.dimowner.audiorecorder.v2.app.getNewRecordName
 import com.dimowner.audiorecorder.v2.data.FileDataSource
 import com.dimowner.audiorecorder.v2.data.PrefsV2
@@ -243,6 +242,20 @@ class AudioRecordingService : Service() {
         super.onCreate()
         createNotificationChannel()
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        callWatcher = com.dimowner.audiorecorder.shomer.CallWatcher(this) { pauseForCall() }
+        callWatcher?.start()
+    }
+
+    /** Shomer: a phone call pauses a running recording; it stays paused after the call. */
+    private var callWatcher: com.dimowner.audiorecorder.shomer.CallWatcher? = null
+
+    private fun pauseForCall() {
+        if (!::audioRecorder.isInitialized) return
+        val st = _recordingState.value
+        if (st.isRecording() && !st.isPaused()) {
+            pauseRecording()
+            emitEvent(AudioRecordingServiceEvent.ShowInfoSnack("Paused for a call"))
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder {
@@ -289,6 +302,8 @@ class AudioRecordingService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        callWatcher?.stop()
+        callWatcher = null
         releaseMediaProjection()
         subscriptionJob?.cancel()
         serviceJob.cancel()
@@ -1016,7 +1031,7 @@ class AudioRecordingService : Service() {
         val contentIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, HomeActivity::class.java).apply {
+            Intent(this, com.dimowner.audiorecorder.shomer.ShomerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
             flags

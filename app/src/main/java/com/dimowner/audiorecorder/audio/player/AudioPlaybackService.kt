@@ -33,7 +33,6 @@ import com.dimowner.audiorecorder.AppConstants
 import com.dimowner.audiorecorder.R
 import com.dimowner.audiorecorder.exception.AppException
 import com.dimowner.audiorecorder.util.TimeUtils
-import com.dimowner.audiorecorder.v2.app.HomeActivity
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import timber.log.Timber
@@ -328,7 +327,7 @@ class AudioPlaybackService : Service() {
         val contentIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, HomeActivity::class.java).apply {
+            Intent(this, com.dimowner.audiorecorder.shomer.ShomerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
             flags

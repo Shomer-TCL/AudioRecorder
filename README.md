@@ -1,3 +1,30 @@
+# Shomer Recorder
+
+A voice recorder for keypad flip phones (made for the TCL Flip 2, 240x320 screen), driven only by the D-pad, OK and the two soft keys.
+
+It is built on **Audio Recorder by Dmytro Ponomarenko (Dimowner)**, https://github.com/Dimowner/AudioRecorder. The recording and playback engine, storage and settings are his; this fork adds a new key-driven screen (`app/src/main/java/com/dimowner/audiorecorder/shomer/`). Licensed under the Apache License 2.0, as the original (see `LICENCE`).
+
+## Keys
+
+Record tab
+- OK: start recording; OK again: stop and save (named by date and time).
+- Right soft key: pause / continue.
+- Left soft key: menu (quality, format, sample rate, bitrate, channels, mic source, file names, theme, trash, about).
+- Left/right: switch to the Play tab (does nothing while recording).
+- Back while recording: the app goes to the background and keeps recording. A phone call pauses the recording.
+
+Play tab
+- Up/down: move through the list (playback keeps going).
+- OK: play / pause / continue. Long OK: select for multi-select.
+- Left: back to the start; within the first 3 seconds: previous recording. Right: next recording.
+- Hold left/right: seek; the longer it is held, the bigger the jumps.
+- Right soft key: delete (to Trash, with Undo for 5 seconds). Back: stop playback.
+- Left soft key: menu (rename, share, info, select, speed, sort, trash, settings, about).
+
+Package: `com.shomer.recorder`.
+
+---
+
 # Development Plans
 <b>Release v0.9.99:</b>
  - Update target SDK to 34
