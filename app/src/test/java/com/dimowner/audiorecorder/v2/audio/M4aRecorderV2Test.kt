@@ -65,7 +65,7 @@ class M4aRecorderV2Test {
         M4aRecorderV2(codecRecorder, mediaRecorder, this)
 
     private fun M4aRecorderV2.start(bitrate: Int = 192_000, sampleRate: Int = 48000, channelCount: Int = 2) =
-        startRecording(outputFile, channelCount, sampleRate, bitrate, 0, micInput)
+        startRecording(RecordingOutput.OutputFile(outputFile), channelCount, sampleRate, bitrate, 0, micInput)
 
     private fun stubCodecStart(result: AacCodecRecorderV2.StartResult) {
         every {
@@ -94,7 +94,7 @@ class M4aRecorderV2Test {
         assertTrue(recorder.start())
         advanceUntilIdle()
 
-        verify(exactly = 1) { mediaRecorder.startRecording(outputFile, 2, 48000, 192_000, 0, micInput) }
+        verify(exactly = 1) { mediaRecorder.startRecording(RecordingOutput.OutputFile(outputFile), 2, 48000, 192_000, 0, micInput) }
         assertTrue("the service would delete the record on an error event", events.isEmpty())
         collector.cancel()
     }

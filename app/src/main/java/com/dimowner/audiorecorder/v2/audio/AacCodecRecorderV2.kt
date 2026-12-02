@@ -181,16 +181,23 @@ class AacCodecRecorderV2 @Inject constructor(
     override fun subscribeRecorderEvents(): Flow<RecorderEvent> = _event
 
     override fun startRecording(
-        outputFile: File,
+        output: RecordingOutput,
         channelCount: Int,
         sampleRate: Int,
         bitrate: Int,
         maxRecordingDurationMills: Int,
         audioInput: AudioInput,
     ): Boolean {
+        // The codec pipeline muxes into a file path and keeps a frame index beside it, so it only
+        // writes app-storage files. Documents in a user-picked folder go through MediaRecorder
+        // (see M4aRecorderV2).
+        if (output !is RecordingOutput.OutputFile) {
+            emitEvent(RecorderEvent.OnError(InvalidOutputFile()))
+            return false
+        }
         return when (
             val result = startRecordingInternal(
-                outputFile, channelCount, sampleRate, bitrate, maxRecordingDurationMills, audioInput
+                output.file, channelCount, sampleRate, bitrate, maxRecordingDurationMills, audioInput
             )
         ) {
             is StartResult.Started -> true

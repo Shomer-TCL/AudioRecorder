@@ -26,6 +26,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -56,8 +57,10 @@ import com.dimowner.audiorecorder.v2.app.getNewRecordName
 import com.dimowner.audiorecorder.v2.data.FileDataSource
 import com.dimowner.audiorecorder.v2.data.PrefsV2
 import com.dimowner.audiorecorder.v2.data.RecordsDataSource
+import com.dimowner.audiorecorder.v2.data.extensions.isContentUri
 import com.dimowner.audiorecorder.v2.data.model.AudioSource
 import com.dimowner.audiorecorder.v2.data.model.Record
+import com.dimowner.audiorecorder.v2.data.model.RecordTarget
 import com.dimowner.audiorecorder.v2.data.model.RecordingFormat
 import com.dimowner.audiorecorder.v2.data.model.convertToRecordingFormat
 import com.dimowner.audiorecorder.v2.data.model.isSystemAudioCaptureSupported
@@ -226,6 +229,12 @@ class AudioRecordingService : Service() {
     /** Capture source of the current start attempt, reported alongside a start failure. */
     @Volatile
     private var startingAudioSource: String = ANALYTICS_VALUE_NONE
+
+    /**
+     * Path or content:// Uri of the record currently being written; used to check available
+     * space at the actual recording location (which may be a user-selected public directory).
+     */
+    @Volatile private var currentRecordPathOrUri: String? = null
 
     /**
      * Timestamp (in ms) of the last available-space check.
@@ -486,7 +495,7 @@ class AudioRecordingService : Service() {
             val now = System.currentTimeMillis()
             if (now - lastAvailableSpaceCheckTime >= AppConstants.MIN_REMAIN_RECORDING_TIME / 2) {
                 lastAvailableSpaceCheckTime = now
-                val space = fileDataSource.getAvailableSpace()
+                val space = fileDataSource.getAvailableSpace(currentRecordPathOrUri)
                 val availableTimeSeconds = convertSpaceBytesToTimeInSeconds(
                     spaceBytes = space,
                     recordingFormat = format,
@@ -596,29 +605,6 @@ class AudioRecordingService : Service() {
         val channelCount = prefs.settingChannelCount.value
 
         startingAudioSource = audioInput.analyticsLabel()
-        val availableSpaceBytes = fileDataSource.getAvailableSpace()
-        val availableTimeSeconds = convertSpaceBytesToTimeInSeconds(
-            spaceBytes = availableSpaceBytes,
-            recordingFormat = format,
-            sampleRate = sampleRate,
-            bitrate = bitrate,
-            channels = channelCount
-        )
-
-        if (availableTimeSeconds <= AppConstants.MIN_REMAIN_RECORDING_TIME) {
-            Timber.e("Not enough space to start recording, available time: $availableTimeSeconds s")
-            analyticsTracker.trackRecordingStartFailed(
-                buildRecordingStartFailure(
-                    reason = RecordingStartFailureReason.NOT_ENOUGH_SPACE,
-                    format = format.value,
-                    sampleRate = sampleRate,
-                    bitrate = bitrate,
-                    channelCount = channelCount,
-                    availableSpaceBytes = availableSpaceBytes,
-                )
-            )
-            return null
-        }
         if (audioRecorder.isRecording) {
             Timber.e("Can't start recording, recording is already in progress")
             analyticsTracker.trackRecordingStartFailed(
@@ -628,23 +614,61 @@ class AudioRecordingService : Service() {
                     sampleRate = sampleRate,
                     bitrate = bitrate,
                     channelCount = channelCount,
-                    availableSpaceBytes = availableSpaceBytes,
+                    availableSpaceBytes = runCatching { fileDataSource.getAvailableSpace() }
+                        .getOrDefault(ANALYTICS_VALUE_UNKNOWN_NUMBER),
                 )
             )
             return null
         }
+        var availableSpaceBytes = ANALYTICS_VALUE_UNKNOWN_NUMBER
         try {
-            val recordFile = fileDataSource.createRecordFile(addExtension(recordName))
+            // The record file is created before the space check because the available space
+            // at a user-selected public directory can only be queried through an existing
+            // document's file descriptor.
+            val target = fileDataSource.createRecordTarget(addExtension(recordName))
+            if (prefs.publicRecordingDirUri != null && target is RecordTarget.LocalFile) {
+                // The user-selected public directory was not accessible;
+                // the record fell back to app-private storage.
+                emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                    applicationContext.getString(R.string.error_public_dir_unavailable)
+                ))
+            }
+            availableSpaceBytes = fileDataSource.getAvailableSpace(target.pathOrUri)
+            val availableTimeSeconds = convertSpaceBytesToTimeInSeconds(
+                spaceBytes = availableSpaceBytes,
+                recordingFormat = format,
+                sampleRate = sampleRate,
+                bitrate = bitrate,
+                channels = channelCount
+            )
+            if (availableTimeSeconds <= AppConstants.MIN_REMAIN_RECORDING_TIME) {
+                Timber.e("Not enough space to start recording, available time: $availableTimeSeconds s")
+                // Remove the just-created empty file.
+                fileDataSource.deleteRecordFile(target.pathOrUri)
+                analyticsTracker.trackRecordingStartFailed(
+                    buildRecordingStartFailure(
+                        reason = RecordingStartFailureReason.NOT_ENOUGH_SPACE,
+                        format = format.value,
+                        sampleRate = sampleRate,
+                        bitrate = bitrate,
+                        channelCount = channelCount,
+                        availableSpaceBytes = availableSpaceBytes,
+                    )
+                )
+                return null
+            }
+
+            currentRecordPathOrUri = target.pathOrUri
             // Use the actual file name (without extension) in case a suffix was added to avoid collision
-            val actualRecordName = recordFile.nameWithoutExtension
+            val actualRecordName = target.nameWithoutExtension
             val record = Record(
                 id = 0,
                 name = actualRecordName,
                 durationMills = 0,
-                created = recordFile.lastModified(),
+                created = target.created,
                 added = System.currentTimeMillis(),
                 removed = Long.MAX_VALUE,
-                path = recordFile.absolutePath,
+                path = target.pathOrUri,
                 format = format.value,
                 size = 0,
                 sampleRate = sampleRate,
@@ -678,7 +702,7 @@ class AudioRecordingService : Service() {
             // Set before starting, because a recorder can report its failure synchronously.
             isStartingRecording = true
             audioRecorder.startRecording(
-                outputFile = recordFile,
+                output = target.toRecordingOutput(),
                 channelCount = channelCount,
                 sampleRate = sampleRate,
                 bitrate = bitrate,
@@ -708,6 +732,13 @@ class AudioRecordingService : Service() {
             stopForegroundService()
         }
         return null
+    }
+
+    private fun RecordTarget.toRecordingOutput(): RecordingOutput {
+        return when (this) {
+            is RecordTarget.LocalFile -> RecordingOutput.OutputFile(file)
+            is RecordTarget.PublicDocument -> RecordingOutput.OutputDocument(uri)
+        }
     }
 
     /**
@@ -872,9 +903,18 @@ class AudioRecordingService : Service() {
             if (recordedRecordId >= 0) {
                 val record = recordsDataSource.getRecord(recordedRecordId)
                 if (record != null) {
-                    val output = File(record.path)
-                    val info = AudioDecoder.readRecordInfo(output)
-                    output.writeTags(record.name, prefs.recordAuthorName)
+                    val info = if (record.path.isContentUri()) {
+                        AudioDecoder.readRecordInfo(applicationContext, Uri.parse(record.path))
+                    } else {
+                        AudioDecoder.readRecordInfo(File(record.path))
+                    }
+                    if (record.path.isContentUri()) {
+                        // Metadata tags are not written for records in a public directory:
+                        // the tag library requires direct file access.
+                        Timber.d("Skip writing tags for SAF record: ${record.path}")
+                    } else {
+                        File(record.path).writeTags(record.name, prefs.recordAuthorName)
+                    }
                     val recordUpdated = record.copy(
                         durationMills = info.duration / 1000,
                         format = info.format,
@@ -981,6 +1021,7 @@ class AudioRecordingService : Service() {
 
     private fun stopForegroundService() {
         isStartingRecording = false
+        currentRecordPathOrUri = null
         releaseMediaProjection()
         recordingAmplitudes.clear()
         totalRecordingSampleCount = 0

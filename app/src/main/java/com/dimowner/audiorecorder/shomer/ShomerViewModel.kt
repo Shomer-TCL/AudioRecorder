@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.IBinder
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +29,7 @@ import com.dimowner.audiorecorder.v2.audio.RecordingServiceState
 import com.dimowner.audiorecorder.v2.data.FileDataSource
 import com.dimowner.audiorecorder.v2.data.PrefsV2
 import com.dimowner.audiorecorder.v2.data.RecordsDataSource
+import com.dimowner.audiorecorder.v2.data.extensions.getTreeDisplayName
 import com.dimowner.audiorecorder.v2.data.model.AudioSource
 import com.dimowner.audiorecorder.v2.data.model.BitRate
 import com.dimowner.audiorecorder.v2.data.model.ChannelCount
@@ -107,6 +109,7 @@ sealed class UiRequest {
     data object NeedRecordPermission : UiRequest()
     data object Finish : UiRequest()
     data object MoveToBack : UiRequest()
+    data object PickFolder : UiRequest()
 }
 
 private const val HOLD_INTERVAL_MS = 250L
@@ -613,9 +616,58 @@ class ShomerViewModel @Inject constructor(
                 keepScreenOnChanged?.invoke(prefs.isKeepScreenOn)
             }
         }
+        items += MenuItem("Save folder", saveFolderName(), opensSub = true) { openSaveFolderMenu() }
         items += MenuItem("Trash", opensSub = true) { openTrash() }
         items += MenuItem("About", opensSub = true) { openAbout() }
         return Overlay.Menu("Settings", items)
+    }
+
+    private fun saveFolderName(): String {
+        val uri = prefs.publicRecordingDirUri ?: return "App storage"
+        return getTreeDisplayName(app, uri) ?: "Chosen folder"
+    }
+
+    private fun openSaveFolderMenu() {
+        openMenu("Save folder") { saveFolderMenu() }
+    }
+
+    private fun saveFolderMenu(): Overlay.Menu {
+        val custom = prefs.publicRecordingDirUri != null
+        val items = mutableListOf<MenuItem>()
+        items += MenuItem("Choose a folder…", if (custom) saveFolderName() else null, checked = custom) {
+            if (s.isRecording) showMessage("Stop recording first") else request?.invoke(UiRequest.PickFolder)
+        }
+        items += MenuItem("App storage", checked = !custom) {
+            if (s.isRecording) {
+                showMessage("Stop recording first")
+            } else {
+                prefs.publicRecordingDirUri = null
+                popOverlay()
+                refreshParentMenus()
+                showMessage("Saving to app storage")
+            }
+        }
+        return Overlay.Menu("Save folder", items)
+    }
+
+    /** Called by the activity with the folder the person picked in the system picker. */
+    fun setSaveFolder(uri: Uri) {
+        try {
+            app.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (e: SecurityException) {
+            Timber.e(e, "takePersistableUriPermission failed")
+            showMessage("Can't save to that folder")
+            return
+        }
+        prefs.publicRecordingDirUri = uri.toString()
+        if ((s.topOverlay as? Overlay.Menu)?.title == "Save folder") {
+            popOverlay()
+            refreshParentMenus()
+        }
+        showMessage("Saving to " + saveFolderName())
     }
 
     var keepScreenOnChanged: ((Boolean) -> Unit)? = null
@@ -748,12 +800,18 @@ class ShomerViewModel @Inject constructor(
         if (name.isEmpty()) { showMessage("Name is empty"); return }
         popOverlay()
         viewModelScope.launch {
-            val ok = withContext(io) {
+            val got: String? = withContext(io) {
                 val r = records.getRecord(o.recordId)
-                if (r == null) false else try { records.renameRecord(r, name) } catch (e: Exception) { Timber.e(e); false }
+                if (r == null) null else try { records.renameRecord(r, name) } catch (e: Exception) { Timber.e(e); null }
             }
             loadRecords(selectId = o.recordId)
-            showMessage(if (ok) "Renamed" else "Couldn't rename")
+            showMessage(
+                when {
+                    got == null -> "Couldn't rename"
+                    got != name -> "Renamed to $got"
+                    else -> "Renamed"
+                },
+            )
         }
     }
 

@@ -346,7 +346,7 @@ class MediaRecorderBaseStopTest {
     }
 
     private fun startRecording(recorder: RecorderV2): Boolean = recorder.startRecording(
-        outputFile = outputFile,
+        output = RecordingOutput.OutputFile(outputFile),
         channelCount = 1,
         sampleRate = 44100,
         bitrate = 128000,

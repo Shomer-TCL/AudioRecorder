@@ -5,6 +5,7 @@
 package com.dimowner.audiorecorder.shomer
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -36,6 +37,10 @@ class ShomerActivity : ComponentActivity() {
         else vm.showMessage("Microphone permission needed")
     }
 
+    private val folderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri -> if (uri != null) vm.setSaveFolder(uri) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vm.request = { req ->
@@ -43,6 +48,7 @@ class ShomerActivity : ComponentActivity() {
                 UiRequest.NeedRecordPermission -> askAndRecord()
                 UiRequest.Finish -> finish()
                 UiRequest.MoveToBack -> moveTaskToBack(true)
+                UiRequest.PickFolder -> pickFolder()
             }
         }
         vm.activityContext = { this }
@@ -68,6 +74,14 @@ class ShomerActivity : ComponentActivity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private fun pickFolder() {
+        try {
+            folderLauncher.launch(null)
+        } catch (e: ActivityNotFoundException) {
+            vm.showMessage("This phone has no folder picker")
+        }
+    }
+
     private fun hasMic(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -77,9 +91,7 @@ class ShomerActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) needed += Manifest.permission.POST_NOTIFICATIONS
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED
-        ) needed += Manifest.permission.READ_PHONE_STATE
+        // No phone-state permission: CallWatcher needs none (audio mode on 12+, call state on 11 and below).
         if (needed.isEmpty()) vm.startRecording() else permissionLauncher.launch(needed.toTypedArray())
     }
 

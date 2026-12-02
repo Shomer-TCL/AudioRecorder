@@ -46,7 +46,7 @@ class M4aRecorderV2 @Inject constructor(
 ) : RecorderV2 {
 
     private data class StartParams(
-        val outputFile: File,
+        val output: RecordingOutput,
         val channelCount: Int,
         val sampleRate: Int,
         val bitrate: Int,
@@ -78,7 +78,7 @@ class M4aRecorderV2 @Inject constructor(
     }
 
     override fun startRecording(
-        outputFile: File,
+        output: RecordingOutput,
         channelCount: Int,
         sampleRate: Int,
         bitrate: Int,
@@ -86,9 +86,16 @@ class M4aRecorderV2 @Inject constructor(
         audioInput: AudioInput,
     ): Boolean {
         val params = StartParams(
-            outputFile, channelCount, sampleRate, bitrate, maxRecordingDurationMills, audioInput
+            output, channelCount, sampleRate, bitrate, maxRecordingDurationMills, audioInput
         )
         lastParams = params
+        if (output !is RecordingOutput.OutputFile) {
+            // A document in a user-picked folder: the codec pipeline needs a file path, so
+            // record straight through MediaRecorder, which takes an open descriptor.
+            Timber.d("Recording to a document, using MediaRecorder: ${output.describe()}")
+            return startWithMediaRecorder(params)
+        }
+        val outputFile = output.file
         active = codecRecorder
         return when (
             val result = codecRecorder.startRecordingInternal(
@@ -123,12 +130,13 @@ class M4aRecorderV2 @Inject constructor(
             return false
         }
         active = mediaRecorder
-        if (!resetOutputFile(params.outputFile)) {
+        val output = params.output
+        if (output is RecordingOutput.OutputFile && !resetOutputFile(output.file)) {
             emitEvent(RecorderEvent.OnError(CantCreateFileException()))
             return false
         }
         return mediaRecorder.startRecording(
-            params.outputFile,
+            params.output,
             params.channelCount,
             params.sampleRate,
             params.bitrate,

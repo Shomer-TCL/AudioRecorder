@@ -20,6 +20,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import com.dimowner.audiorecorder.AppConstants.RECORDING_VISUALIZATION_INTERVAL_NEW
@@ -36,7 +37,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import java.io.File
 import java.io.IOException
 import java.util.Timer
 import java.util.TimerTask
@@ -66,7 +66,8 @@ abstract class MediaRecorderBase(
     // Written from the caller's background thread (start/stop) and read from the sampling
     // thread by recordingTimeUpdateRunnable, so all of them have to be volatile.
     @Volatile private var mediaRecorder: MediaRecorder? = null
-    private var recordFile: File? = null
+    /** Open descriptor of the SAF output document; held for the whole recording session. */
+    @Volatile private var outputPfd: ParcelFileDescriptor? = null
 
     // updateTime is written by the sampling thread and read by the timerProgress thread;
     // durationMills is written by timerProgress and read on pause/stop. Volatile publishes
@@ -121,7 +122,7 @@ abstract class MediaRecorderBase(
     )
 
     override fun startRecording(
-        outputFile: File,
+        output: RecordingOutput,
         channelCount: Int,
         sampleRate: Int,
         bitrate: Int,
@@ -129,7 +130,7 @@ abstract class MediaRecorderBase(
         audioInput: AudioInput,
     ): Boolean {
         Timber.d(
-            "Start ${recordingLogTag}Recording outputFile: ${outputFile.absolutePath}" +
+            "Start ${recordingLogTag}Recording output: ${output.describe()}" +
                 " channelCount: $channelCount sampleRate: $sampleRate bitrate: $bitrate" +
                 " maxRecordingDurationMills: $maxRecordingDurationMills audioInput: $audioInput"
         )
@@ -155,8 +156,9 @@ abstract class MediaRecorderBase(
         amplitudesBuffer.clear()
         lastNonZeroAmplitude = 0
         maxDurationMills = maxRecordingDurationMills
-        return if (outputFile.exists() && outputFile.isFile) {
-            recordFile = outputFile
+        return if (output !is RecordingOutput.OutputFile ||
+            (output.file.exists() && output.file.isFile)
+        ) {
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(applicationContext)
             } else {
@@ -178,7 +180,18 @@ abstract class MediaRecorderBase(
                     setMaxDuration(NO_MAX_DURATION)
                     setOnInfoListener { _, what, _ -> handleRecorderInfo(what) }
                     setOnErrorListener { _, what, extra -> handleRecorderError(what, extra) }
-                    setOutputFile(outputFile.absolutePath)
+                }
+                when (output) {
+                    is RecordingOutput.OutputFile -> recorder.setOutputFile(output.file.absolutePath)
+                    is RecordingOutput.OutputDocument -> {
+                        // A SAF document has no path the recorder could open itself; hand it an
+                        // open descriptor instead. Needs no storage permission.
+                        val pfd = applicationContext.contentResolver
+                            .openFileDescriptor(output.uri, "rw")
+                            ?: throw IOException("Cannot open output document: ${output.uri}")
+                        outputPfd = pfd
+                        recorder.setOutputFile(pfd.fileDescriptor)
+                    }
                 }
                 recorder.prepare()
                 recorder.start()
@@ -293,12 +306,14 @@ abstract class MediaRecorderBase(
         // Reset all state
         durationMills = 0
         maxDurationMills = 0
-        recordFile = null
+        val pfd = outputPfd
+        outputPfd = null
         _isRecording = false
         _isPaused = false
         synchronized(amplitudesBuffer) { amplitudesBuffer.clear() }
 
         if (recorder == null) {
+            closePfd(pfd)
             // _isRecording is flipped by the sampling thread, which can land just after the
             // instance was released: there is nothing left to finalise and nothing to report.
             return false
@@ -309,12 +324,16 @@ abstract class MediaRecorderBase(
         // has a lot to flush or the media server is busy. This method is reached from the main
         // thread (the stop button and the notification action), so the blocking part runs on the
         // recorder scope instead; everything the caller observes has already been reset above.
-        coroutineScope.launch(stopDispatcher) { finishStop(recorder, completionEvent) }
+        coroutineScope.launch(stopDispatcher) { finishStop(recorder, completionEvent, pfd) }
         return true
     }
 
     /** Closes the container and reports the outcome. Always runs off the caller's thread. */
-    private fun finishStop(recorder: MediaRecorder, completionEvent: RecorderEvent) {
+    private fun finishStop(
+        recorder: MediaRecorder,
+        completionEvent: RecorderEvent,
+        pfd: ParcelFileDescriptor?,
+    ) {
         var stopFailure: RuntimeException? = null
         try {
             recorder.setOnInfoListener(null)
@@ -338,6 +357,7 @@ abstract class MediaRecorderBase(
             // recording started since - the shared cleanup would stop that one's progress and
             // max-duration timer.
             recorder.release()
+            closePfd(pfd)
         }
 
         if (stopFailure != null) {
@@ -450,6 +470,17 @@ abstract class MediaRecorderBase(
         val recorder = mediaRecorder
         mediaRecorder = null
         releaseRecorder(recorder)
+        val pfd = outputPfd
+        outputPfd = null
+        closePfd(pfd)
+    }
+
+    private fun closePfd(pfd: ParcelFileDescriptor?) {
+        try {
+            pfd?.close()
+        } catch (e: IOException) {
+            Timber.e(e, "Failed to close output document descriptor")
+        }
     }
 
     /** Releases an instance the caller has already detached from [mediaRecorder]. */

@@ -1,13 +1,16 @@
 package com.dimowner.audiorecorder.v2.audio
 
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.os.ParcelFileDescriptor
 import com.dimowner.audiorecorder.AppConstants.RECORDING_VISUALIZATION_INTERVAL_NEW
 import com.dimowner.audiorecorder.audio.sumOfAmplitudes
 import com.dimowner.audiorecorder.IntArrayList
 import com.dimowner.audiorecorder.exception.AlreadyRecordingException
 import com.dimowner.audiorecorder.exception.InvalidOutputFile
 import com.dimowner.audiorecorder.exception.RecorderInitException
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,10 +19,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.util.Timer
 import java.util.TimerTask
 import javax.inject.Inject
@@ -40,6 +41,7 @@ private const val MAX_WAV_DATA_BYTES = 2_147_000_000L
 
 @Singleton
 class WavRecorderV2 @Inject constructor(
+    @ApplicationContext private val applicationContext: Context,
     private val coroutineScope: CoroutineScope,
 ) : RecorderV2 {
 
@@ -75,7 +77,7 @@ class WavRecorderV2 @Inject constructor(
     }
 
     override fun startRecording(
-        outputFile: File,
+        output: RecordingOutput,
         channelCount: Int,
         sampleRate: Int,
         bitrate: Int,
@@ -83,7 +85,7 @@ class WavRecorderV2 @Inject constructor(
         audioInput: AudioInput,
     ): Boolean {
         Timber.d(
-            "WavRecorderV2.startRecording outputFile: ${outputFile.absolutePath} channelCount: $channelCount" +
+            "WavRecorderV2.startRecording output: ${output.describe()} channelCount: $channelCount" +
                     " sampleRate: $sampleRate bitrate: $bitrate maxRecordingDurationMills: $maxRecordingDurationMills" +
                     " audioInput: $audioInput"
         )
@@ -95,7 +97,9 @@ class WavRecorderV2 @Inject constructor(
         amplitudesBuffer.clear()
         lastNonZeroAmplitude = 0
         lastEmittedDurationMills = -1L
-        if (!outputFile.exists() || !outputFile.isFile) {
+        if (output is RecordingOutput.OutputFile
+            && !(output.file.exists() && output.file.isFile)
+        ) {
             emitEvent(RecorderEvent.OnError(InvalidOutputFile()))
             return false
         }
@@ -151,15 +155,27 @@ class WavRecorderV2 @Inject constructor(
 
         audioRecord = recorder
 
-        // Write a placeholder 44-byte WAV header; it will be overwritten with real values after recording.
+        // Open the output once for the whole session (a plain file, or a descriptor of a SAF
+        // document in the user's public folder) and write a placeholder 44-byte WAV header; it
+        // is overwritten in place with the real values through the stream's seekable channel.
+        // The handle belongs to this run only, so a later start can never close it.
+        val outputHandle = try {
+            openOutput(output)
+        } catch (e: Exception) {
+            Timber.e(e, "Failed to open WAV output: ${output.describe()}")
+            recorder.release()
+            audioRecord = null
+            emitEvent(RecorderEvent.OnError(RecorderInitException()))
+            return false
+        }
+        val fos = outputHandle.stream
         try {
-            FileOutputStream(outputFile).use { fos ->
-                fos.write(ByteArray(44))
-            }
+            fos.write(ByteArray(44))
         } catch (e: IOException) {
             Timber.e(e, "Failed to write placeholder WAV header")
             recorder.release()
             audioRecord = null
+            outputHandle.close()
             emitEvent(RecorderEvent.OnError(RecorderInitException()))
             return false
         }
@@ -170,6 +186,7 @@ class WavRecorderV2 @Inject constructor(
             Timber.e(e, "startRecording() failed")
             recorder.release()
             audioRecord = null
+            outputHandle.close()
             emitEvent(RecorderEvent.OnError(RecorderInitException()))
             return false
         }
@@ -185,14 +202,12 @@ class WavRecorderV2 @Inject constructor(
         // Launch a coroutine to read audio data in the background
         recordingJob = coroutineScope.launch(Dispatchers.IO) {
             val buffer = ByteArray(bufferSize)
-            var fos: FileOutputStream? = null
             var totalBytesWritten = 0L
             val bytesPerSecond = sampleRate * channelCount * (bitsPerSample / 8)
             var maxDurationReached = false
             var failed = false
 
             try {
-                fos = FileOutputStream(outputFile, true) // append after the placeholder header
                 while (isActive && _isRecording && currentRun === run) {
                     if (_isPaused) {
                         // Read and discard PCM data to prevent accumulating stale audio during pause
@@ -258,11 +273,7 @@ class WavRecorderV2 @Inject constructor(
                 Timber.e(e, "Error writing PCM data")
                 failed = true
             } finally {
-                try {
-                    fos?.close()
-                } catch (e: IOException) {
-                    Timber.e(e, "Error closing output file stream")
-                }
+                // The output stays open until the header below is written; it is closed there.
                 // The hardware is released here, on this background thread, and never from
                 // stopRecording(): AudioRecord.stop() is a synchronous binder call into
                 // audioserver that does not return until the input stream has been torn down,
@@ -281,30 +292,28 @@ class WavRecorderV2 @Inject constructor(
             }
 
             // Write the real WAV header in-place now that we know the final audio length.
+            // The still-open output stream is seeked back to its start for this.
             var headerWritten = false
-            if (outputFile.exists()) {
-                try {
-                    val totalAudioLen = totalBytesWritten
-                    val totalDataLen = totalAudioLen + 36
-                    val byteRate = (sampleRate * channelCount * bitsPerSample / 8).toLong()
+            try {
+                val totalAudioLen = totalBytesWritten
+                val totalDataLen = totalAudioLen + 36
+                val byteRate = (sampleRate * channelCount * bitsPerSample / 8).toLong()
 
-                    RandomAccessFile(outputFile, "rw").use { raf ->
-                        raf.seek(0)
-                        val headerStream = FileOutputStream(raf.fd)
-                        writeWavHeader(
-                            out = headerStream,
-                            totalAudioLen = totalAudioLen,
-                            totalDataLen = totalDataLen,
-                            sampleRate = sampleRate,
-                            channels = channelCount,
-                            byteRate = byteRate,
-                        )
-                        headerStream.flush()
-                    }
-                    headerWritten = true
-                } catch (e: IOException) {
-                    Timber.e(e, "Error writing WAV header")
-                }
+                fos.channel.position(0)
+                writeWavHeader(
+                    out = fos,
+                    totalAudioLen = totalAudioLen,
+                    totalDataLen = totalDataLen,
+                    sampleRate = sampleRate,
+                    channels = channelCount,
+                    byteRate = byteRate,
+                )
+                fos.flush()
+                headerWritten = true
+            } catch (e: IOException) {
+                Timber.e(e, "Error writing WAV header")
+            } finally {
+                outputHandle.close()
             }
 
             // Clean up state only after header write so nothing above reads stale nulls - and only
@@ -320,6 +329,43 @@ class WavRecorderV2 @Inject constructor(
             ).forEach(::emitEvent)
         }
         return true
+    }
+
+    /** An open output for one recording run: the stream, plus the SAF descriptor behind it. */
+    private class OutputHandle(
+        val stream: FileOutputStream,
+        private val pfd: ParcelFileDescriptor?,
+    ) {
+        fun close() {
+            try {
+                stream.close()
+            } catch (e: IOException) {
+                Timber.e(e, "Error closing output stream")
+            }
+            try {
+                pfd?.close()
+            } catch (e: IOException) {
+                Timber.e(e, "Failed to close output document descriptor")
+            }
+        }
+    }
+
+    /**
+     * Opens [output] as a [FileOutputStream] whose channel can seek, so the WAV header can be
+     * rewritten in place at the end. A SAF document needs no storage permission: it is opened
+     * through the descriptor the content resolver hands out.
+     */
+    @Throws(IOException::class)
+    private fun openOutput(output: RecordingOutput): OutputHandle {
+        return when (output) {
+            is RecordingOutput.OutputFile -> OutputHandle(FileOutputStream(output.file), null)
+            is RecordingOutput.OutputDocument -> {
+                // The document was just created empty by the service.
+                val pfd = applicationContext.contentResolver.openFileDescriptor(output.uri, "rw")
+                    ?: throw IOException("Cannot open output document: ${output.uri}")
+                OutputHandle(FileOutputStream(pfd.fileDescriptor), pfd)
+            }
+        }
     }
 
     override fun resumeRecording(): Boolean {
