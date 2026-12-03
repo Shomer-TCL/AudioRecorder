@@ -19,8 +19,8 @@ android {
         applicationId = "com.shomer.recorder"
         minSdk = 26
         targetSdk = 37
-        versionCode = 952
-        versionName = "2.5.0-shomer2"
+        versionCode = 953
+        versionName = "2.5.1-modern1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

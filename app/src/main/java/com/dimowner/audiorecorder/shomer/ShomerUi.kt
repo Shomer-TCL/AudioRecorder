@@ -5,6 +5,9 @@
 package com.dimowner.audiorecorder.shomer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -217,7 +220,7 @@ private fun PlayScreen(st: ShomerState, c: ShomerColors) {
                 val on = i == st.selected
                 val fg = if (on) c.highlightText else c.text
                 Row(
-                    Modifier.fillMaxWidth().rowHighlight(on, c.highlight)
+                    Modifier.fillMaxWidth().rowFocus(on, c)
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -319,7 +322,7 @@ private fun SelectList(count: Int, selected: Int, c: ShomerColors, row: @Composa
         items(count) { i ->
             val on = i == selected
             Box(
-                Modifier.fillMaxWidth().rowHighlight(on, c.highlight)
+                Modifier.fillMaxWidth().rowFocus(on, c)
                     .padding(horizontal = 6.dp, vertical = 5.dp),
             ) { row(i, on) }
         }
@@ -328,3 +331,12 @@ private fun SelectList(count: Int, selected: Int, c: ShomerColors, row: @Composa
 
 @Suppress("unused")
 private val keepWidth = Modifier.width(0.dp)
+
+/** Selected row: lighter fill, and with the Shomer palette a 2dp blue outline and 10dp corners. */
+private fun Modifier.rowFocus(on: Boolean, c: ShomerColors): Modifier =
+    if (!on) this
+    else if (c.stroke == Color.Unspecified) this.rowHighlight(true, c.highlight)
+    else this.padding(horizontal = 2.dp, vertical = 1.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(c.highlight)
+        .border(2.dp, c.stroke, RoundedCornerShape(10.dp))

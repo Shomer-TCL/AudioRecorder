@@ -227,6 +227,12 @@ class ShomerViewModel @Inject constructor(
             prefs.isDarkTheme = true
             shomerPrefs.initialised = true
         }
+        // Shomer modern look (modern-1): switch to the Shomer palette once.
+        if (!shomerPrefs.modernApplied) {
+            shomerPrefs.themeIndex = SHOMER_THEME_INDEX
+            prefs.isDarkTheme = true
+            shomerPrefs.modernApplied = true
+        }
         // The new UI never asks to rename after saving.
         prefs.askToRenameAfterRecordingStopped = false
         if (prefs.settingAudioSource == AudioSource.SYSTEM_AUDIO) {
