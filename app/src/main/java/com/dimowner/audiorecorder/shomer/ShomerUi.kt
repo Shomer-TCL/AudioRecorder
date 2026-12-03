@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +39,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
+import com.dimowner.audiorecorder.dpad.keepRowInView
+import com.dimowner.audiorecorder.dpad.pageStep
+import com.dimowner.audiorecorder.dpad.pageStepPx
+import com.dimowner.audiorecorder.dpad.rowHighlight
 import com.dimowner.audiorecorder.v2.audio.RecordingState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -52,7 +59,8 @@ fun ShomerScreen(vm: ShomerViewModel) {
                 Tab.RECORD -> RecordScreen(st, c)
                 Tab.PLAY -> PlayScreen(st, c)
             }
-            st.topOverlay?.let { OverlayView(it, c, vm) }
+            // Each depth of the overlay stack gets its own list position.
+            st.topOverlay?.let { o -> key(st.overlays.size) { OverlayView(o, c, vm) } }
             st.message?.let { msg ->
                 Box(
                     Modifier.align(Alignment.BottomCenter).padding(6.dp)
@@ -109,7 +117,7 @@ private fun TabBar(st: ShomerState, c: ShomerColors) {
         listOf(Tab.RECORD to "Record", Tab.PLAY to "Play").forEach { (tab, label) ->
             val on = st.tab == tab
             Box(
-                Modifier.weight(1f).background(if (on) c.highlight else c.bar).padding(vertical = 4.dp),
+                Modifier.weight(1f).background(c.bar).rowHighlight(on, c.highlight).padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -202,20 +210,14 @@ private fun PlayScreen(st: ShomerState, c: ShomerColors) {
             return
         }
         val listState = rememberLazyListState()
-        LaunchedEffect(st.selected, st.records.size) {
-            val first = listState.firstVisibleItemIndex
-            val visible = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
-            if (st.selected < first || st.selected >= first + visible - 1) {
-                listState.scrollToItem((st.selected - (visible - 2).coerceAtLeast(0)).coerceAtLeast(0).coerceAtMost(st.selected))
-            }
-        }
+        LaunchedEffect(st.selected, st.records.size) { listState.keepRowInView(st.selected) }
         val df = remember { SimpleDateFormat("d MMM HH:mm", Locale.getDefault()) }
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
             itemsIndexed(st.records, key = { _, r -> r.id }) { i, r ->
                 val on = i == st.selected
                 val fg = if (on) c.highlightText else c.text
                 Row(
-                    Modifier.fillMaxWidth().background(if (on) c.highlight else Color.Transparent)
+                    Modifier.fillMaxWidth().rowHighlight(on, c.highlight)
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -279,10 +281,12 @@ private fun OverlayView(o: Overlay, c: ShomerColors, vm: ShomerViewModel) {
                 }
             }
             is Overlay.Info -> {
-                val listState = rememberLazyListState()
-                LaunchedEffect(o.top) { listState.scrollToItem(o.top) }
-                LazyColumn(Modifier.fillMaxSize().padding(6.dp), state = listState) {
-                    itemsIndexed(o.lines) { _, line ->
+                // A reading page: each Up/Down press scrolls a fixed step, stopping at the ends.
+                val scroll = rememberScrollState()
+                val stepPx = pageStepPx()
+                LaunchedEffect(scroll, stepPx) { vm.pageSteps.collect { scroll.pageStep(it, stepPx) } }
+                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(6.dp)) {
+                    o.lines.forEach { line ->
                         Text(line, color = c.text, fontSize = 14.sp, modifier = Modifier.padding(vertical = 2.dp))
                     }
                 }
@@ -310,18 +314,12 @@ private fun OverlayView(o: Overlay, c: ShomerColors, vm: ShomerViewModel) {
 @Composable
 private fun SelectList(count: Int, selected: Int, c: ShomerColors, row: @Composable (Int, Boolean) -> Unit) {
     val listState = rememberLazyListState()
-    LaunchedEffect(selected) {
-        val first = listState.firstVisibleItemIndex
-        val visible = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
-        if (selected < first || selected >= first + visible - 1) {
-            listState.scrollToItem((selected - (visible - 2).coerceAtLeast(0)).coerceAtLeast(0).coerceAtMost(selected))
-        }
-    }
+    LaunchedEffect(selected, count) { listState.keepRowInView(selected) }
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
         items(count) { i ->
             val on = i == selected
             Box(
-                Modifier.fillMaxWidth().background(if (on) c.highlight else Color.Transparent)
+                Modifier.fillMaxWidth().rowHighlight(on, c.highlight)
                     .padding(horizontal = 6.dp, vertical = 5.dp),
             ) { row(i, on) }
         }

@@ -20,6 +20,7 @@ import androidx.lifecycle.viewModelScope
 import com.dimowner.audiorecorder.BuildConfig
 import com.dimowner.audiorecorder.audio.player.AudioPlaybackService
 import com.dimowner.audiorecorder.audio.player.PlayerContractNew
+import com.dimowner.audiorecorder.dpad.wrapTab
 import com.dimowner.audiorecorder.exception.AppException
 import com.dimowner.audiorecorder.util.AndroidUtils
 import com.dimowner.audiorecorder.util.FileUtil
@@ -45,6 +46,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -70,7 +73,7 @@ data class MenuItem(
 sealed class Overlay {
     data class Menu(val title: String, val items: List<MenuItem>, val selected: Int = 0) : Overlay()
     data class Rename(val recordId: Long, val text: TextFieldValue) : Overlay()
-    data class Info(val title: String, val lines: List<String>, val top: Int = 0) : Overlay()
+    data class Info(val title: String, val lines: List<String>) : Overlay()
     data class Trash(val records: List<Record>, val selected: Int = 0) : Overlay()
 }
 
@@ -256,6 +259,25 @@ class ShomerViewModel @Inject constructor(
 
     fun isRenameOpen(): Boolean = s.topOverlay is Overlay.Rename
 
+    /** Text and cursor of the rename field, or null when it is not open. */
+    fun renameValue(): TextFieldValue? = (s.topOverlay as? Overlay.Rename)?.text
+
+    private val _pageSteps = MutableSharedFlow<Int>(extraBufferCapacity = 16)
+
+    /** Up/Down presses on a reading page (-1 / +1); the page scrolls itself a fixed step. */
+    val pageSteps: SharedFlow<Int> = _pageSteps
+
+    /**
+     * Left/Right pressed (first press only) on a screen where they switch tabs.
+     * Returns true when a tab switch happened, so the key's release does nothing more.
+     */
+    fun onTabStep(step: Int): Boolean {
+        if (step == 0 || s.overlays.isNotEmpty() || s.isRecording || s.isPlaybackActive) return false
+        val tabs = Tab.entries
+        showTab(tabs[wrapTab(s.tab.ordinal, step, tabs.size)])
+        return true
+    }
+
     fun onHold(key: Key, heldMs: Long) {
         if (!wantsHoldSeek()) return
         val now = System.currentTimeMillis()
@@ -293,8 +315,8 @@ class ShomerViewModel @Inject constructor(
         }
     }
 
-    private fun switchTab() {
-        s = s.copy(tab = if (s.tab == Tab.RECORD) Tab.PLAY else Tab.RECORD)
+    private fun showTab(tab: Tab) {
+        s = s.copy(tab = tab)
         if (s.tab == Tab.PLAY) loadRecords() else refreshTimeLeft()
     }
 
@@ -304,8 +326,8 @@ class ShomerViewModel @Inject constructor(
             Key.OK -> if (rec) stopRecording() else request?.invoke(UiRequest.NeedRecordPermission)
             Key.SOFT_RIGHT -> if (rec) togglePauseRecording()
             Key.SOFT_LEFT -> openRecordMenu()
-            Key.LEFT, Key.RIGHT -> if (!rec && !s.isPlaybackActive) switchTab()
-            Key.UP, Key.DOWN -> Unit
+            // Left/Right switch tabs on the press (onTabStep); nothing more on release.
+            Key.LEFT, Key.RIGHT, Key.UP, Key.DOWN -> Unit
             Key.BACK -> request?.invoke(if (rec) UiRequest.MoveToBack else UiRequest.Finish)
         }
     }
@@ -321,21 +343,16 @@ class ShomerViewModel @Inject constructor(
                 val r = list[s.selected]
                 if (r.id == s.playingId) togglePausePlayback() else play(r)
             }
-            Key.LEFT -> when {
-                s.isPlaybackActive && !s.selectMode -> {
-                    val idx = playingIndex()
-                    if (s.positionMs < RESTART_WINDOW_MS && idx > 0) play(list[idx - 1])
-                    else { player.seek(0); s = s.copy(positionMs = 0) }
-                }
-                !s.isRecording && !s.isPlaybackActive -> switchTab()
+            // Without playback, Left/Right switched tabs on the press (onTabStep).
+            Key.LEFT -> if (s.isPlaybackActive && !s.selectMode) {
+                val idx = playingIndex()
+                if (s.positionMs < RESTART_WINDOW_MS && idx > 0) play(list[idx - 1])
+                else { player.seek(0); s = s.copy(positionMs = 0) }
             }
-            Key.RIGHT -> when {
-                s.isPlaybackActive && !s.selectMode -> {
-                    val idx = playingIndex()
-                    if (idx >= 0 && idx < list.size - 1) play(list[idx + 1])
-                    else showMessage("Last recording")
-                }
-                !s.isRecording && !s.isPlaybackActive -> switchTab()
+            Key.RIGHT -> if (s.isPlaybackActive && !s.selectMode) {
+                val idx = playingIndex()
+                if (idx >= 0 && idx < list.size - 1) play(list[idx + 1])
+                else showMessage("Last recording")
             }
             Key.SOFT_LEFT -> openPlayMenu()
             Key.SOFT_RIGHT -> when {
@@ -361,8 +378,8 @@ class ShomerViewModel @Inject constructor(
                 Key.SOFT_LEFT -> s = s.copy(overlays = emptyList())
             }
             is Overlay.Info -> when (key) {
-                Key.UP -> replaceTop(top.copy(top = (top.top - 1).coerceAtLeast(0)))
-                Key.DOWN -> replaceTop(top.copy(top = (top.top + 1).coerceAtMost((top.lines.size - 1).coerceAtLeast(0))))
+                Key.UP -> _pageSteps.tryEmit(-1)
+                Key.DOWN -> _pageSteps.tryEmit(1)
                 else -> popOverlay()
             }
             is Overlay.Rename -> when (key) {

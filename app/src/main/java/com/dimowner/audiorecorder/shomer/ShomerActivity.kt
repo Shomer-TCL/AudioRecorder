@@ -16,6 +16,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import com.dimowner.audiorecorder.dpad.OkHold
+import com.dimowner.audiorecorder.dpad.cursorOwns
+import com.dimowner.audiorecorder.dpad.isOk
+import com.dimowner.audiorecorder.dpad.tabStep
 import dagger.hilt.android.AndroidEntryPoint
 
 /**
@@ -27,8 +31,9 @@ class ShomerActivity : ComponentActivity() {
 
     private val vm: ShomerViewModel by viewModels()
 
-    private var downAt = 0L
-    private var longFired = false
+    private val okHold = OkHold()
+    private var sideDownAt = 0L
+    private var sideUsed = false // a Left/Right press already switched tabs or seeked
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -95,12 +100,11 @@ class ShomerActivity : ComponentActivity() {
         if (needed.isEmpty()) vm.startRecording() else permissionLauncher.launch(needed.toTypedArray())
     }
 
-    private fun keyOf(code: Int): Key? = when (code) {
+    private fun keyOf(code: Int): Key? = if (isOk(code)) Key.OK else when (code) {
         KeyEvent.KEYCODE_DPAD_UP -> Key.UP
         KeyEvent.KEYCODE_DPAD_DOWN -> Key.DOWN
         KeyEvent.KEYCODE_DPAD_LEFT -> Key.LEFT
         KeyEvent.KEYCODE_DPAD_RIGHT -> Key.RIGHT
-        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> Key.OK
         KeyEvent.KEYCODE_SOFT_LEFT, KeyEvent.KEYCODE_MENU -> Key.SOFT_LEFT
         KeyEvent.KEYCODE_SOFT_RIGHT -> Key.SOFT_RIGHT
         KeyEvent.KEYCODE_BACK -> Key.BACK
@@ -109,33 +113,46 @@ class ShomerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val key = keyOf(event.keyCode) ?: return super.dispatchKeyEvent(event)
-        // While renaming, letters, digits and the cursor go to the text field.
-        if (vm.isRenameOpen() && key in setOf(Key.UP, Key.DOWN, Key.LEFT, Key.RIGHT)) {
-            return super.dispatchKeyEvent(event)
-        }
-        when (event.action) {
-            KeyEvent.ACTION_DOWN -> {
-                if (event.repeatCount == 0) {
-                    downAt = event.eventTime
-                    longFired = false
-                    if (key == Key.UP || key == Key.DOWN) vm.onKey(key)
-                } else {
-                    val held = event.eventTime - downAt
-                    when (key) {
-                        Key.UP, Key.DOWN -> vm.onKey(key)
-                        Key.OK -> if (!longFired && held >= 500) { longFired = true; vm.onLongOk() }
-                        Key.LEFT, Key.RIGHT -> if (held >= 500 && vm.wantsHoldSeek()) {
-                            longFired = true
-                            vm.onHold(key, held)
-                        }
-                        else -> Unit
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val up = event.action == KeyEvent.ACTION_UP
+        when (key) {
+            Key.UP, Key.DOWN -> {
+                // While renaming, Up/Down go to the text field as before.
+                if (vm.isRenameOpen()) return super.dispatchKeyEvent(event)
+                // One step per press or key repeat; the screens keep the row in view.
+                if (down) vm.onKey(key)
+            }
+            Key.LEFT, Key.RIGHT -> {
+                val text = vm.renameValue()
+                if (text != null) {
+                    // Renaming: the cursor takes Left/Right until it reaches that end of the text.
+                    return if (cursorOwns(text, event.keyCode)) super.dispatchKeyEvent(event) else true
+                }
+                if (down && event.repeatCount == 0) {
+                    sideDownAt = event.eventTime
+                    sideUsed = vm.onTabStep(tabStep(event))
+                } else if (down) {
+                    // Held during playback: seek, faster the longer it is held.
+                    val held = event.eventTime - sideDownAt
+                    if (held >= 500 && vm.wantsHoldSeek()) {
+                        sideUsed = true
+                        vm.onHold(key, held)
                     }
+                } else if (up) {
+                    if (!sideUsed && !event.isCanceled) vm.onKey(key)
+                    sideUsed = false
                 }
             }
-            KeyEvent.ACTION_UP -> {
-                if (key != Key.UP && key != Key.DOWN && !longFired && !event.isCanceled) vm.onKey(key)
-                longFired = false
+            Key.OK -> {
+                // Press: nothing yet. Held: the screen's second action once. Release: the click,
+                // unless a hold already acted.
+                if (down) {
+                    if (okHold.onDown(event)) vm.onLongOk()
+                } else if (up) {
+                    if (!okHold.onUp() && !event.isCanceled) vm.onKey(key)
+                }
             }
+            else -> if (up && !event.isCanceled) vm.onKey(key)
         }
         return true
     }
