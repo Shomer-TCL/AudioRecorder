@@ -146,6 +146,7 @@ class ShomerViewModel @Inject constructor(
     private var recJobs = mutableListOf<Job>()
     private var messageJob: Job? = null
     private var undoJob: Job? = null
+    private var trashJob: Job? = null
     private var lastHoldSeek = 0L
 
     private val recConnection = object : ServiceConnection {
@@ -786,13 +787,26 @@ class ShomerViewModel @Inject constructor(
     }
 
     private fun deleteRecords(ids: List<Long>) {
+        if (ids.isEmpty() || trashJob?.isActive == true) return
         if (ids.contains(s.playingId)) player.stop()
-        viewModelScope.launch {
-            withContext(io) { records.moveRecordsToRecycle(ids) }
-            if (ids.contains(prefs.activeRecordId)) prefs.activeRecordId = -1
+        trashJob = viewModelScope.launch {
+            val moved = withContext(io) {
+                moveSelectedToTrash(ids, records::moveRecordsToRecycle) {
+                    records.getMovedToRecycleRecords().map { it.id }
+                }
+            }
             loadRecords()
-            s = s.copy(undoIds = ids)
-            showMessage(if (ids.size == 1) "Moved to Trash" else "${ids.size} moved to Trash")
+            if (moved.isEmpty()) {
+                showMessage("Couldn't move recordings to Trash. Check Trash before trying again.")
+                return@launch
+            }
+            if (prefs.activeRecordId in moved) prefs.activeRecordId = -1
+            s = s.copy(undoIds = moved)
+            showMessage(when {
+                moved.size < ids.distinct().size -> "Moved ${moved.size} of ${ids.distinct().size} to Trash"
+                moved.size == 1 -> "Moved to Trash"
+                else -> "${moved.size} moved to Trash"
+            })
             undoJob?.cancel()
             undoJob = viewModelScope.launch {
                 delay(5000)
@@ -803,12 +817,17 @@ class ShomerViewModel @Inject constructor(
 
     private fun undoDelete() {
         val ids = s.undoIds
+        if (ids.isEmpty() || trashJob?.isActive == true) return
         undoJob?.cancel()
         s = s.copy(undoIds = emptyList())
-        viewModelScope.launch {
-            withContext(io) { ids.forEach { records.restoreRecordFromRecycle(it) } }
-            loadRecords(selectId = ids.firstOrNull() ?: -1)
-            showMessage("Restored")
+        trashJob = viewModelScope.launch {
+            val restored = withContext(io) { restoreSelectedFromTrash(ids, records::restoreRecordFromRecycle) }
+            loadRecords(selectId = restored.firstOrNull() ?: -1)
+            showMessage(when {
+                restored.isEmpty() -> "Couldn't undo. Check Trash."
+                restored.size < ids.size -> "Restored ${restored.size} of ${ids.size}. Check Trash for the rest."
+                else -> "Restored"
+            })
         }
     }
 
@@ -964,15 +983,22 @@ class ShomerViewModel @Inject constructor(
                     MenuItem("Restore") {
                         popOverlay()
                         viewModelScope.launch {
-                            withContext(io) { records.restoreRecordFromRecycle(r.id) }
-                            reloadTrash(); loadRecords(); showMessage("Restored")
+                            val restored = withContext(io) {
+                                attemptTrashChange { records.restoreRecordFromRecycle(r.id) } == true
+                            }
+                            reloadTrash()
+                            loadRecords()
+                            showMessage(if (restored) "Restored" else "Couldn't restore recording.")
                         }
                     },
                     MenuItem("Delete forever", opensSub = true) {
                         confirm("Delete \"${r.name}\" forever?") {
                             viewModelScope.launch {
-                                withContext(io) { records.deleteRecordAndFileForever(r.id) }
-                                reloadTrash(); showMessage("Deleted")
+                                val deleted = withContext(io) {
+                                    attemptTrashChange { records.deleteRecordAndFileForever(r.id) } == true
+                                }
+                                reloadTrash()
+                                showMessage(if (deleted) "Deleted" else "Couldn't delete recording.")
                             }
                         }
                     },
@@ -990,8 +1016,11 @@ class ShomerViewModel @Inject constructor(
                     MenuItem("Empty trash (${top.records.size})", opensSub = true) {
                         confirm("Delete everything in Trash forever?") {
                             viewModelScope.launch {
-                                withContext(io) { records.clearRecycle() }
-                                reloadTrash(); showMessage("Trash emptied")
+                                val cleared = withContext(io) {
+                                    attemptTrashChange { records.clearRecycle() } == true
+                                }
+                                reloadTrash()
+                                showMessage(if (cleared) "Trash emptied" else "Couldn't fully empty Trash.")
                             }
                         }
                     },

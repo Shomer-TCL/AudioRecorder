@@ -20,7 +20,10 @@ class CallWatcher(private val context: Context, private val onCall: () -> Unit) 
 
     private var phoneListener: Any? = null
     private var modeListener: Any? = null
-    private var inCall = false
+    private val interruption = CallInterruptionGate()
+
+    internal fun shouldPause(isRecording: Boolean, isPaused: Boolean): Boolean =
+        interruption.shouldPause(isRecording, isPaused)
 
     fun start() {
         try {
@@ -29,6 +32,7 @@ class CallWatcher(private val context: Context, private val onCall: () -> Unit) 
                 val l = AudioManager.OnModeChangedListener { mode -> onMode(mode) }
                 am.addOnModeChangedListener(context.mainExecutor, l)
                 modeListener = l
+                onMode(am.mode)
             } else {
                 val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
                 @Suppress("DEPRECATION")
@@ -56,12 +60,7 @@ class CallWatcher(private val context: Context, private val onCall: () -> Unit) 
     }
 
     private fun onState(callNow: Boolean) {
-        if (callNow && !inCall) {
-            inCall = true
-            onCall()
-        } else if (!callNow) {
-            inCall = false
-        }
+        if (interruption.update(callNow)) onCall()
     }
 
     fun stop() {
@@ -83,5 +82,6 @@ class CallWatcher(private val context: Context, private val onCall: () -> Unit) 
         }
         modeListener = null
         phoneListener = null
+        interruption.update(false)
     }
 }

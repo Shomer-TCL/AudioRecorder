@@ -261,8 +261,9 @@ class AudioRecordingService : Service() {
     private fun pauseForCall() {
         if (!::audioRecorder.isInitialized) return
         val st = _recordingState.value
-        if (st.isRecording() && !st.isPaused()) {
-            pauseRecording()
+        if (callWatcher?.shouldPause(st.isRecording(), st.isPaused()) == true &&
+            audioRecorder.isRecording && !audioRecorder.isPaused && audioRecorder.pauseRecording()
+        ) {
             emitEvent(AudioRecordingServiceEvent.ShowInfoSnack("Paused for a call"))
         }
     }
@@ -373,6 +374,8 @@ class AudioRecordingService : Service() {
                         )
                         startNotificationUpdates()
                         updateNotification()
+                        // A call can begin while the recorder is still starting.
+                        pauseForCall()
                     }
                     is RecorderEvent.OnRecordingProgress -> {
                         handleRecordingProgress(event.durationMills, event.amplitude)
@@ -503,9 +506,12 @@ class AudioRecordingService : Service() {
                     bitrate = state.bitrate,
                     channels = state.channelCount,
                 )
-                if (availableTimeSeconds < AppConstants.MIN_REMAIN_RECORDING_TIME) {
-                    //There is running out space on the device.
-                    //Stop recording before it completely run out.
+                if (RecordingStorageReserve.shouldStop(
+                        availableTimeSeconds, AppConstants.MIN_REMAIN_RECORDING_TIME
+                    )
+                ) {
+                    // Take the same finalization path as a manual stop to keep
+                    // what has already been captured.
                     audioRecorder.stopRecording()
                 }
             }
@@ -641,7 +647,10 @@ class AudioRecordingService : Service() {
                 bitrate = bitrate,
                 channels = channelCount
             )
-            if (availableTimeSeconds <= AppConstants.MIN_REMAIN_RECORDING_TIME) {
+            if (!RecordingStorageReserve.mayStart(
+                    availableTimeSeconds, AppConstants.MIN_REMAIN_RECORDING_TIME
+                )
+            ) {
                 Timber.e("Not enough space to start recording, available time: $availableTimeSeconds s")
                 // Remove the just-created empty file.
                 fileDataSource.deleteRecordFile(target.pathOrUri)
@@ -655,6 +664,10 @@ class AudioRecordingService : Service() {
                         availableSpaceBytes = availableSpaceBytes,
                     )
                 )
+                emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                    applicationContext.getString(R.string.error_no_available_space)
+                ))
+                stopForegroundService()
                 return null
             }
 
