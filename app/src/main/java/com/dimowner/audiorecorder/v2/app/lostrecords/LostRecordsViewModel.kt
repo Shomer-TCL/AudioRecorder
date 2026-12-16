@@ -53,10 +53,15 @@ internal class LostRecordsViewModel @Inject constructor(
     private val _event = MutableSharedFlow<LostRecordsScreenEvent?>()
     val event: SharedFlow<LostRecordsScreenEvent?> = _event
 
+    // Main-owned: only the newest load may publish, and already removed records stay removed.
+    private var loadGeneration = 0L
+    private val removedIds = mutableSetOf<Long>()
+
     fun deleteRecord(recordId: Long) {
         viewModelScope.launch(ioDispatcher) {
             if (recordsDataSource.deleteLostRecord(recordId)) {
                 withContext(mainDispatcher) {
+                    removedIds.add(recordId)
                     _state.value = _state.value.copy(
                         records = _state.value.records.filter { it.recordId != recordId }
                     )
@@ -66,10 +71,11 @@ internal class LostRecordsViewModel @Inject constructor(
     }
 
     fun deleteAllRecords() {
+        val recordIds = _state.value.records.map { it.recordId }
         viewModelScope.launch(ioDispatcher) {
-            val recordIds = _state.value.records.map { it.recordId }
             val deletedIds = recordIds.filter { recordsDataSource.deleteLostRecord(it) }.toSet()
             withContext(mainDispatcher) {
+                removedIds.addAll(deletedIds)
                 _state.value = _state.value.copy(
                     records = _state.value.records.filterNot { it.recordId in deletedIds }
                 )
@@ -78,20 +84,19 @@ internal class LostRecordsViewModel @Inject constructor(
     }
 
     fun loadRecordsByIds(ids: String) {
+        val generation = ++loadGeneration
         viewModelScope.launch(ioDispatcher) {
             val context: Context = getApplication<Application>().applicationContext
             val recordIds = ids.split(",")
                 .mapNotNull { it.trim().toLongOrNull() }
 
-            if (recordIds.isNotEmpty()) {
-                val records = recordsDataSource.getRecords(recordIds)
-                val lostRecordItems = records.map { it.toLostRecordListItem(context) }
-
-                withContext(mainDispatcher) {
-                    _state.value = _state.value.copy(
-                        records = lostRecordItems
-                    )
-                }
+            val records = if (recordIds.isEmpty()) emptyList() else recordsDataSource.getRecords(recordIds)
+            val lostRecordItems = records.map { it.toLostRecordListItem(context) }
+            withContext(mainDispatcher) {
+                if (generation != loadGeneration) return@withContext
+                _state.value = _state.value.copy(
+                    records = lostRecordItems.filterNot { it.recordId in removedIds }
+                )
             }
         }
     }
