@@ -89,7 +89,10 @@ public class RecordsPresenter implements RecordsContract.UserActionsListener {
 
 				@Override
 				public void onError(AppException e) {
-					view.showError(ErrorParser.parseException(e));
+					final RecordsContract.View target = view;
+					if (target != null) AndroidUtils.runOnUIThread(() -> {
+						if (view == target) target.showError(ErrorParser.parseException(e));
+					});
 				}
 			};
 		}

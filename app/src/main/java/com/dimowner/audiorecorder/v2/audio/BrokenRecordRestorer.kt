@@ -33,6 +33,8 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -85,10 +87,23 @@ class BrokenRecordRestorer @Inject constructor() {
             return RestoreResult.Failed("File does not exist or is empty")
         }
 
-        return when {
-            file.extension.equals("wav",  ignoreCase = true) -> tryRestoreWavFile(file, sampleRate, channelCount)
-            file.extension.equals("3gp",  ignoreCase = true) -> tryRestore3gpContainer(file, sampleRate)
-            else                                              -> tryRestoreMp4Container(file)
+        if (file.extension.equals("wav", ignoreCase = true)) {
+            return tryRestoreWavFile(file, sampleRate, channelCount)
+        }
+        val scratch = try {
+            Files.createTempDirectory(file.absoluteFile.parentFile!!.toPath(), ".audio-repair-").toFile()
+        } catch (e: Exception) {
+            Timber.e(e, "Could not create recording recovery workspace")
+            return RestoreResult.Failed("Could not create recording recovery workspace")
+        }
+        return try {
+            if (file.extension.equals("3gp", ignoreCase = true)) {
+                tryRestore3gpContainer(file, sampleRate, scratch)
+            } else {
+                tryRestoreMp4Container(file, scratch)
+            }
+        } finally {
+            scratch.deleteRecursively()
         }
     }
 
@@ -96,17 +111,17 @@ class BrokenRecordRestorer @Inject constructor() {
     // 3GP container restoration
     // -------------------------------------------------------------------------
 
-    private fun tryRestore3gpContainer(file: File, sampleRate: Int): RestoreResult {
+    private fun tryRestore3gpContainer(file: File, sampleRate: Int, scratch: File): RestoreResult {
         val directReadResult = tryReadWithExtractor(file.absolutePath)
         if (directReadResult != null) {
             Timber.d("File is already readable by MediaExtractor: ${file.absolutePath}, duration: ${directReadResult}μs")
             return RestoreResult.AlreadyReadable(directReadResult)
         }
         Timber.d("File is not directly readable, attempting re-mux: ${file.absolutePath}")
-        val remuxResult = tryRemuxFile(file)
+        val remuxResult = tryRemuxFile(file, scratch)
         if (remuxResult !is RestoreResult.Failed) return remuxResult
         Timber.d("Re-mux failed, attempting 3GP/AMR-specific restore: ${file.absolutePath}")
-        return tryRestore3gpFile(file, sampleRate)
+        return tryRestore3gpFile(file, sampleRate, scratch)
     }
 
     // -------------------------------------------------------------------------
@@ -127,32 +142,32 @@ class BrokenRecordRestorer @Inject constructor() {
      *
      * A failure keeps the sidecar: it is the only thing a later attempt could rebuild from.
      */
-    private fun tryRestoreMp4Container(file: File): RestoreResult {
-        val result = restoreMp4Container(file)
+    private fun tryRestoreMp4Container(file: File, scratch: File): RestoreResult {
+        val result = restoreMp4Container(file, scratch)
         if (result !is RestoreResult.Failed) {
             AacFrameIndex.delete(file)
         }
         return result
     }
 
-    private fun restoreMp4Container(file: File): RestoreResult {
+    private fun restoreMp4Container(file: File, scratch: File): RestoreResult {
         val directReadResult = tryReadWithExtractor(file.absolutePath)
         if (directReadResult != null) {
             Timber.d("File is already readable by MediaExtractor: ${file.absolutePath}, duration: ${directReadResult}μs")
             return RestoreResult.AlreadyReadable(directReadResult)
         }
         Timber.d("File is not directly readable, attempting re-mux: ${file.absolutePath}")
-        val remuxResult = tryRemuxFile(file)
+        val remuxResult = tryRemuxFile(file, scratch)
         if (remuxResult !is RestoreResult.Failed) return remuxResult
 
         // The sample table [AacCodecRecorderV2] mirrored while recording is the only source of
         // exact frame boundaries, so it is tried before anything that has to infer them.
         Timber.d("Re-mux failed, attempting frame-index rebuild: ${file.absolutePath}")
-        val indexedResult = tryRestoreWithFrameIndex(file)
+        val indexedResult = tryRestoreWithFrameIndex(file, scratch)
         if (indexedResult !is RestoreResult.Failed) return indexedResult
 
         Timber.d("Frame-index rebuild unavailable (${indexedResult.error}), attempting mp4parser fallback")
-        return tryRestoreWithMp4Parser(file)
+        return tryRestoreWithMp4Parser(file, scratch)
     }
 
     /**
@@ -168,12 +183,12 @@ class BrokenRecordRestorer @Inject constructor() {
      * derived from the AAC frame length. The muxer buffers its `mdat` writes, so the payload on
      * disk usually stops short of the index; the rebuild simply ends at the last complete frame.
      */
-    private fun tryRestoreWithFrameIndex(file: File): RestoreResult {
+    private fun tryRestoreWithFrameIndex(file: File, scratch: File): RestoreResult {
         val index = AacFrameIndex.openReader(file)
             ?: return RestoreResult.Failed("No AAC frame index alongside ${file.name}")
 
-        val tempAacFile = File(file.parent, "${file.nameWithoutExtension}_raw.aac")
-        val tempMp4File = File(file.parent, "${file.nameWithoutExtension}_restored.${file.extension}")
+        val tempAacFile = File(scratch, "${file.nameWithoutExtension}_raw.aac")
+        val tempMp4File = File(scratch, "${file.nameWithoutExtension}_restored.${file.extension}")
         return try {
             if (!extractMdatPayload(file, tempAacFile)) {
                 return RestoreResult.Failed("Could not extract audio data from broken file")
@@ -298,8 +313,8 @@ class BrokenRecordRestorer @Inject constructor() {
      * 2. Checks whether the header is already valid (RIFF magic bytes present) — if so, the file
      *    may already be readable; falls through to [tryReadWithExtractor] to confirm.
      * 3. Computes correct WAV header values from [sampleRate] and [channelCount] (stored in the DB).
-     * 4. Overwrites only the first 44 bytes in-place — the PCM data is untouched.
-     * 5. Verifies the restored file is readable via [tryReadWithExtractor].
+     * 4. Rewrites the first 44 bytes on a staging copy — the PCM data is untouched.
+     * 5. Replaces the original only if [tryReadWithExtractor] confirms the staged copy is readable.
      *
      * @param file        The broken WAV file.
      * @param sampleRate  Sample rate stored in the DB record (e.g. 44100).
@@ -357,52 +372,52 @@ class BrokenRecordRestorer @Inject constructor() {
     }
 
     /**
-     * Rewrites the 44-byte RIFF/WAV header of [file] in-place and verifies the result.
-     *
-     * The PCM payload size is derived as `fileSize - 44` (the placeholder header written
-     * by [WavRecorderV2] occupies the first 44 bytes; everything after is raw PCM-16LE).
+     * Repairs a staging copy and replaces the original only after playback metadata validates.
+     * The PCM layout is the 44-byte placeholder followed by PCM-16LE from [WavRecorderV2].
      */
     @Suppress("MagicNumber")
     private fun rewriteWavHeader(file: File, fileSize: Long, sampleRate: Int, channelCount: Int): RestoreResult {
-        val bitsPerSample = 16
-        val totalAudioLen = fileSize - WAV_HEADER_SIZE          // raw PCM bytes
-        val totalDataLen  = totalAudioLen + 36                  // ChunkSize field value
-        val byteRate      = (sampleRate * channelCount * bitsPerSample / 8).toLong()
+        val frameSize = channelCount.toLong() * 2
+        val totalAudioLen = fileSize - WAV_HEADER_SIZE
+        val totalDataLen = totalAudioLen + 36
+        val byteRate = sampleRate.toLong() * frameSize
+        if (frameSize !in 1L..0xffffL || byteRate !in 1L..0xffffffffL ||
+            totalAudioLen < frameSize || totalAudioLen % frameSize != 0L || totalAudioLen > 0xffffffffL - 36
+        ) {
+            return RestoreResult.Failed("Invalid or unsupported WAV recording size or format")
+        }
 
+        val original = file.absoluteFile
+        val parent = original.parentFile ?: return RestoreResult.Failed("Missing WAV parent folder")
+        var staged: File? = null
         return try {
-            RandomAccessFile(file, "rw").use { raf ->
-                raf.seek(0)
-
-                val header = createWavHeader(
+            val repaired = File.createTempFile(".audio-repair-", ".wav", parent)
+            staged = repaired
+            file.inputStream().use { input -> repaired.outputStream().use { output -> input.copyTo(output) } }
+            if (repaired.length() != fileSize || file.length() != fileSize) {
+                return RestoreResult.Failed("Recording size changed while staging WAV repair")
+            }
+            RandomAccessFile(repaired, "rw").use { raf ->
+                raf.write(createWavHeader(
                     totalAudioLen = totalAudioLen,
                     totalDataLen = totalDataLen,
                     sampleRate = sampleRate,
                     channels = channelCount,
                     byteRate = byteRate,
-                )
-
-                raf.write(header)
+                ))
             }
 
-            // Verify the repaired file is now readable
-            val duration = tryReadWithExtractor(file.absolutePath)
-            if (duration != null && duration > 0) {
-                Timber.d("WAV file restored successfully: ${file.absolutePath}, duration: ${duration}μs")
-                RestoreResult.Success(duration)
-            } else {
-                // MediaExtractor couldn't parse it — calculate duration from PCM byte count as fallback
-                val durationMicros = if (byteRate > 0) (totalAudioLen * 1_000_000L) / byteRate else 0L
-                if (durationMicros > 0) {
-                    Timber.d("WAV header rewritten, using calculated duration: ${file.absolutePath}, duration: ${durationMicros}μs")
-                    RestoreResult.Success(durationMicros)
-                } else {
-                    Timber.e("WAV header rewritten but file is still not readable: ${file.absolutePath}")
-                    RestoreResult.Failed("WAV header rewritten but file is still not readable")
-                }
+            val duration = tryReadWithExtractor(repaired.absolutePath)
+            if (duration == null || duration <= 0L) {
+                return RestoreResult.Failed("Repaired WAV could not be read; original retained")
             }
+            replaceFile(repaired, original)
+            RestoreResult.Success(duration)
         } catch (e: Exception) {
             Timber.e(e, "Failed to rewrite WAV header: ${file.absolutePath}")
             RestoreResult.Failed("Failed to rewrite WAV header: ${e.message}")
+        } finally {
+            staged?.delete()
         }
     }
 
@@ -470,8 +485,8 @@ class BrokenRecordRestorer @Inject constructor() {
      */
     //TODO: Looks like this remux only rewrites only one track. What if the track has more that one track?
     //TODO: Need to test this.
-    private fun tryRemuxFile(file: File): RestoreResult {
-        val tempFile = File(file.parent, "${file.nameWithoutExtension}_restored.${file.extension}")
+    private fun tryRemuxFile(file: File, scratch: File): RestoreResult {
+        val tempFile = File(scratch, "${file.nameWithoutExtension}_restored.${file.extension}")
         val extractor = MediaExtractor()
 
         return try {
@@ -578,13 +593,13 @@ class BrokenRecordRestorer @Inject constructor() {
      * Codec choice is based on [sampleRate]: ≤ 8 000 Hz → AMR-NB, otherwise → AMR-WB,
      * matching the logic in [ThreeGpRecorderV2].
      */
-    private fun tryRestore3gpFile(file: File, sampleRate: Int): RestoreResult {
+    private fun tryRestore3gpFile(file: File, sampleRate: Int, scratch: File): RestoreResult {
         val isWb = sampleRate > AMR_NB_SAMPLE_RATE
         val codec = if (isWb) "AMR-WB" else "AMR-NB"
         Timber.d("Restoring 3GP file as $codec (sampleRate=$sampleRate): ${file.absolutePath}")
 
-        val rawAmrFile = File(file.parent, "${file.nameWithoutExtension}_raw.amr")
-        val restoredFile = File(file.parent, "${file.nameWithoutExtension}_restored.3gp")
+        val rawAmrFile = File(scratch, "${file.nameWithoutExtension}_raw.amr")
+        val restoredFile = File(scratch, "${file.nameWithoutExtension}_restored.3gp")
 
         return try {
             // Step 1: Extract raw AMR payload from the mdat atom
@@ -595,7 +610,7 @@ class BrokenRecordRestorer @Inject constructor() {
             Timber.d("3GP: extracted ${rawAmrFile.length()} bytes from mdat atom")
 
             // Step 2: Build a valid standalone AMR file by prepending the magic header
-            val amrFile = File(file.parent, "${file.nameWithoutExtension}.amr")
+            val amrFile = File(scratch, "${file.nameWithoutExtension}.amr")
             val built = buildAmrFile(rawAmrFile, amrFile, isWb)
             if (!built) {
                 return RestoreResult.Failed("3GP: could not build a valid AMR stream from extracted data")
@@ -618,7 +633,7 @@ class BrokenRecordRestorer @Inject constructor() {
         } finally {
             rawAmrFile.delete()
             // amrFile may not exist if buildAmrFile failed — delete silently
-            File(file.parent, "${file.nameWithoutExtension}.amr").delete()
+            File(scratch, "${file.nameWithoutExtension}.amr").delete()
             restoredFile.delete()
         }
     }
@@ -794,9 +809,9 @@ class BrokenRecordRestorer @Inject constructor() {
      * @return RestoreResult indicating success or failure
      */
     @Suppress("TooGenericExceptionCaught")
-    private fun tryRestoreWithMp4Parser(file: File): RestoreResult {
-        val tempAacFile = File(file.parent, "${file.nameWithoutExtension}_raw.aac")
-        val tempMp4File = File(file.parent, "${file.nameWithoutExtension}_restored.${file.extension}")
+    private fun tryRestoreWithMp4Parser(file: File, scratch: File): RestoreResult {
+        val tempAacFile = File(scratch, "${file.nameWithoutExtension}_raw.aac")
+        val tempMp4File = File(scratch, "${file.nameWithoutExtension}_restored.${file.extension}")
 
         return try {
             // Step 1: Extract raw AAC data from the broken MPEG-4 file
@@ -1177,16 +1192,12 @@ class BrokenRecordRestorer @Inject constructor() {
 
     /**
      * Replaces the target file with the source file.
-     * Tries rename first, falls back to copy.
+     * The staging directory is on the same filesystem. Fail without touching
+     * the original if an atomic replacement cannot be completed.
      */
-    //TODO: move this to File Utils and cover with unit tests.
     private fun replaceFile(source: File, target: File) {
-        if (target.delete() && source.renameTo(target)) {
-            return
-        }
-        // If rename failed, try copy
-        source.copyTo(target, overwrite = true)
-        source.delete()
+        Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING)
     }
 
     /**

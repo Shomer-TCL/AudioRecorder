@@ -10,7 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.ResultReceiver
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.text.TextRange
@@ -74,7 +78,7 @@ sealed class Overlay {
     data class Menu(val title: String, val items: List<MenuItem>, val selected: Int = 0) : Overlay()
     data class Rename(val recordId: Long, val text: TextFieldValue) : Overlay()
     data class Info(val title: String, val lines: List<String>) : Overlay()
-    data class Trash(val records: List<Record>, val selected: Int = 0) : Overlay()
+    data class Trash(val records: List<Record>, val selected: Int = 0, val session: Any = Any()) : Overlay()
 }
 
 data class ShomerState(
@@ -147,6 +151,7 @@ class ShomerViewModel @Inject constructor(
     private var messageJob: Job? = null
     private var undoJob: Job? = null
     private var trashJob: Job? = null
+    private var recordsLoadGeneration = 0L
     private var lastHoldSeek = 0L
 
     private val recConnection = object : ServiceConnection {
@@ -244,6 +249,7 @@ class ShomerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        playbackRequest = null
         player.removePlayerCallback(playerCallback)
         recJobs.forEach { it.cancel() }
         if (recBound) {
@@ -478,8 +484,12 @@ class ShomerViewModel @Inject constructor(
         if (s.isRecording) return
         if (s.isPlaybackActive) player.stop()
         refreshFormat()
-        s = s.copy(lastSaved = null)
-        AudioRecordingService.startServiceForeground(app)
+        if (requestAudioService("Couldn't start recording") {
+                AudioRecordingService.startServiceForeground(app)
+            }
+        ) {
+            s = s.copy(lastSaved = null)
+        }
     }
 
     private fun onRecordingEvent(ev: AudioRecordingServiceEvent?) {
@@ -737,19 +747,50 @@ class ShomerViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- play
 
+    private var playbackRequest: Any? = null
+
     private fun playingIndex(): Int = s.records.indexOfFirst { it.id == s.playingId }
 
     private fun play(r: Record) {
         if (s.isRecording) { showMessage("Stop recording first"); return }
         if (s.isPlaybackActive) player.stop()
+        player.setPlaybackSpeed(s.speed.value)
+        val token = Any()
+        playbackRequest = token
+        val refusal = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                if (resultCode != AudioPlaybackService.RESULT_PLAYBACK_REFUSED || playbackRequest !== token) return
+                playbackRequest = null
+                if (s.playingId == r.id) s = s.copy(playingId = -1, isPaused = false, positionMs = 0)
+                showMessage("Can't play this recording")
+            }
+        }
+        if (!requestAudioService("Couldn't start playback") {
+                AudioPlaybackService.startServiceForeground(app, r.name, r.path, r.durationMills, refusal)
+            }
+        ) {
+            if (playbackRequest === token) playbackRequest = null
+            return
+        }
         prefs.activeRecordId = r.id
         val idx = s.records.indexOfFirst { it.id == r.id }
         s = s.copy(
             playingId = r.id, isPaused = false, positionMs = 0, durationMs = r.durationMills,
             selected = if (idx >= 0) idx else s.selected,
         )
-        player.setPlaybackSpeed(s.speed.value)
-        AudioPlaybackService.startServiceForeground(app, r.name, r.path, r.durationMills)
+    }
+
+    private fun requestAudioService(errorMessage: String, request: () -> Unit): Boolean {
+        try {
+            request()
+            return true
+        } catch (e: IllegalStateException) {
+            Timber.e(e)
+        } catch (e: SecurityException) {
+            Timber.e(e)
+        }
+        showMessage(errorMessage)
+        return false
     }
 
     private fun togglePausePlayback() {
@@ -757,11 +798,18 @@ class ShomerViewModel @Inject constructor(
     }
 
     fun loadRecords(selectId: Long = -1) {
+        val generation = ++recordsLoadGeneration
+        val sortOrder = prefs.recordsSortOrder
         viewModelScope.launch {
             val list = withContext(io) {
-                try { records.getRecords(1, LIST_PAGE_SIZE, prefs.recordsSortOrder) } catch (e: Exception) {
-                    Timber.e(e); emptyList()
-                }
+                try { records.getRecords(1, LIST_PAGE_SIZE, sortOrder) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { Timber.e(e); null }
+            }
+            if (generation != recordsLoadGeneration) return@launch
+            if (list == null) {
+                showMessage("Couldn't load recordings")
+                return@launch
             }
             val keepId = if (selectId >= 0) selectId else s.records.getOrNull(s.selected)?.id ?: -1
             var sel = list.indexOfFirst { it.id == keepId }
@@ -960,22 +1008,66 @@ class ShomerViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- trash
 
+    private var trashOpenGeneration = 0L
+
     private fun openTrash() {
+        val owner = s.topOverlay ?: return
+        val generation = ++trashOpenGeneration
         viewModelScope.launch {
-            val list = withContext(io) { records.getMovedToRecycleRecords() }
+            val list = withContext(io) {
+                try {
+                    records.getMovedToRecycleRecords()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e)
+                    null
+                }
+            }
+            if (generation != trashOpenGeneration || s.topOverlay !== owner) return@launch
+            if (list == null) {
+                showMessage("Couldn't load Trash")
+                return@launch
+            }
             pushOverlay(Overlay.Trash(list))
         }
     }
 
-    private fun reloadTrash() {
+    private var trashReloadGeneration = 0L
+
+    private fun reloadTrash(session: Any) {
+        if (s.overlays.none { it is Overlay.Trash && it.session === session }) return
+        val generation = ++trashReloadGeneration
         viewModelScope.launch {
-            val list = withContext(io) { records.getMovedToRecycleRecords() }
-            val top = s.topOverlay as? Overlay.Trash ?: return@launch
-            replaceTop(top.copy(records = list, selected = top.selected.coerceAtMost((list.size - 1).coerceAtLeast(0))))
+            val list = withContext(io) {
+                try {
+                    records.getMovedToRecycleRecords()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e)
+                    null
+                }
+            }
+            if (generation != trashReloadGeneration) return@launch
+            val index = s.overlays.indexOfLast { it is Overlay.Trash && it.session === session }
+            if (index < 0) return@launch
+            val current = s.overlays[index] as Overlay.Trash
+            if (list == null) {
+                showMessage("Couldn't refresh Trash")
+                return@launch
+            }
+            val currentId = current.records.getOrNull(current.selected)?.id
+            val selected = list.indexOfFirst { it.id == currentId }
+                .takeIf { it >= 0 } ?: current.selected.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+            val overlays = s.overlays.toMutableList()
+            overlays[index] = current.copy(records = list, selected = selected)
+            s = s.copy(overlays = overlays)
         }
     }
 
     private fun openTrashItemMenu(r: Record) {
+        val session = (s.topOverlay as? Overlay.Trash)?.session ?: return
         pushOverlay(
             Overlay.Menu(
                 r.name,
@@ -986,7 +1078,7 @@ class ShomerViewModel @Inject constructor(
                             val restored = withContext(io) {
                                 attemptTrashChange { records.restoreRecordFromRecycle(r.id) } == true
                             }
-                            reloadTrash()
+                            reloadTrash(session)
                             loadRecords()
                             showMessage(if (restored) "Restored" else "Couldn't restore recording.")
                         }
@@ -997,7 +1089,7 @@ class ShomerViewModel @Inject constructor(
                                 val deleted = withContext(io) {
                                     attemptTrashChange { records.deleteRecordAndFileForever(r.id) } == true
                                 }
-                                reloadTrash()
+                                reloadTrash(session)
                                 showMessage(if (deleted) "Deleted" else "Couldn't delete recording.")
                             }
                         }
@@ -1009,6 +1101,7 @@ class ShomerViewModel @Inject constructor(
 
     private fun openTrashMenu() {
         val top = s.topOverlay as? Overlay.Trash ?: return
+        val session = top.session
         pushOverlay(
             Overlay.Menu(
                 "Trash",
@@ -1019,7 +1112,7 @@ class ShomerViewModel @Inject constructor(
                                 val cleared = withContext(io) {
                                     attemptTrashChange { records.clearRecycle() } == true
                                 }
-                                reloadTrash()
+                                reloadTrash(session)
                                 showMessage(if (cleared) "Trash emptied" else "Couldn't fully empty Trash.")
                             }
                         }

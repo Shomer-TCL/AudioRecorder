@@ -396,7 +396,9 @@ public class MainActivity extends Activity implements MainContract.View, View.On
 	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 		super.onActivityResult(requestCode, resultCode, data);
 		if (requestCode == REQ_CODE_IMPORT_AUDIO && resultCode == RESULT_OK){
-			presenter.importAudioFile(getApplicationContext(), data.getData());
+			android.net.Uri uri = data == null ? null : data.getData();
+			if (uri != null) presenter.importAudioFile(getApplicationContext(), uri);
+			else showError(R.string.cant_import_files);
 		}
 	}
 
