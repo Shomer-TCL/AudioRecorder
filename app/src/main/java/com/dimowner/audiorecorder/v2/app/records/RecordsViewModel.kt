@@ -304,15 +304,15 @@ internal class RecordsViewModel @Inject constructor(
 
     fun bookmarkRecord(recordId: Long, addToBookmarks: Boolean) {
         viewModelScope.launch(ioDispatcher) {
-            recordsDataSource.getRecord(recordId)?.let {
-                recordsDataSource.updateRecord(it.copy(isBookmarked = addToBookmarks))
-            }
-            val updated = recordsDataSource.getRecord(recordId)
-            if (updated != null) {
-                withContext(mainDispatcher) {
-                    _state.value = _state.value.updateRecordInMap(recordId) { oldRecord ->
-                        oldRecord.copy(isBookmarked = addToBookmarks)
-                    }
+            val record = recordsDataSource.getRecord(recordId) ?: return@launch
+            if (!recordsDataSource.updateRecord(record.copy(isBookmarked = addToBookmarks))) return@launch
+            withContext(mainDispatcher) {
+                val live = _state.value
+                val active = live.activeRecord?.let {
+                    if (it.recordId == recordId) it.copy(isBookmarked = addToBookmarks) else it
+                }
+                _state.value = live.copy(activeRecord = active).updateRecordInMap(recordId) { item ->
+                    item.copy(isBookmarked = addToBookmarks)
                 }
             }
         }
@@ -334,20 +334,7 @@ internal class RecordsViewModel @Inject constructor(
 
     private fun bookmarkActiveRecord() {
         val record = _state.value.activeRecord ?: return
-        val newIsBookmarked = !record.isBookmarked
-        viewModelScope.launch(ioDispatcher) {
-            recordsDataSource.getRecord(record.recordId)?.let {
-                recordsDataSource.updateRecord(it.copy(isBookmarked = newIsBookmarked))
-            }
-            withContext(mainDispatcher) {
-                val updatedRecord = record.copy(isBookmarked = newIsBookmarked)
-                _state.value = _state.value.copy(
-                    activeRecord = updatedRecord
-                ).updateRecordInMap(record.recordId) { oldRecord ->
-                    oldRecord.copy(isBookmarked = newIsBookmarked)
-                }
-            }
-        }
+        bookmarkRecord(record.recordId, !record.isBookmarked)
     }
 
     private fun playNextRecord() {
