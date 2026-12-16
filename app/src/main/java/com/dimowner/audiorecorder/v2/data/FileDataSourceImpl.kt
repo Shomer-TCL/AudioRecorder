@@ -63,7 +63,7 @@ class FileDataSourceImpl @Inject internal constructor(
             try {
                 createFile(it, fileName)
             } catch (e: IOException) {
-                Timber.e(e, "Failed to create record file with name: $fileName in directory: ${it.absolutePath}")
+                Timber.e("Failed to create recording file (%s)", e.javaClass.simpleName)
                 throw CantCreateFileException()
             }
         }

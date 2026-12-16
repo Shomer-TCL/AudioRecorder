@@ -30,7 +30,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
 
@@ -88,7 +87,7 @@ class RecordInfoViewModel @Inject constructor(
     /**
      * Loads the description dynamically. It attempts to read it from database first,
      * and as a fallback reads directly from the physical file tags via [readDescription].
-     * Synchronizes database if tag is found and DB description is blank.
+     * Reading a tag never writes back a potentially stale database row.
      */
     fun loadDescription(recordId: Long, filePath: String, fallback: String) {
         if (_description.value != null) return // already loaded
@@ -105,19 +104,10 @@ class RecordInfoViewModel @Inject constructor(
                     } else {
                         File(filePath).readDescription()
                     }
-                    if (fileDesc.isNotBlank() && dbRecord != null) {
-                        try {
-                            recordsDataSource.updateRecord(dbRecord.copy(description = fileDesc))
-                        } catch (e: Exception) {
-                            Timber.e(e, "Failed to cache file description in DB")
-                        }
-                        fileDesc
-                    } else {
-                        dbRecord?.description ?: fallback
-                    }
+                    fileDesc.ifBlank { dbRecord?.description ?: fallback }
                 }
             }
-            _description.value = desc
+            if (_description.value == null) _description.value = desc
         }
     }
 

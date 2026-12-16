@@ -235,7 +235,7 @@ class RecordsDataSourceImpl @Inject internal constructor(
                     if (record.path.isContentUri()) {
                         //Comment tags are not written for records in a public directory:
                         // the tag library requires direct file access.
-                        Timber.d("Skip writing comment tag for SAF record: %s", record.path)
+                        Timber.d("Skip writing comment tag for SAF recording")
                     } else if (writeToFile) {
                         File(record.path).writeCommentTag(truncated)
                     } else {
