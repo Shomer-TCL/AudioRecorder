@@ -20,6 +20,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Parcelable
+import android.widget.Toast
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +75,8 @@ internal class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val decimalFormat: DecimalFormat
+    // Settings actions and publication are owned by the main thread.
+    private var recordingDirRequest = 0L
 
     private val selectedFormat = prefs.settingRecordingFormat
     private val selectedSampleRate = prefs.settingSampleRate
@@ -160,11 +163,13 @@ internal class SettingsViewModel @Inject constructor(
     }
 
     fun initSettings() {
+        val recordingDirAtStart = recordingDirRequest
         viewModelScope.launch(ioDispatcher) {
             val recordsCount = recordsDataSource.getRecordsCount()
             val recordsDuration = recordsDataSource.getRecordTotalDuration()
             val rawAvailableSpaceBytes = fileDataSource.getAvailableSpace()
-            val publicDirName = prefs.publicRecordingDirUri?.let {
+            val publicDirUri = prefs.publicRecordingDirUri
+            val publicDirName = publicDirUri?.let {
                 getTreeDisplayName(context, it) ?: it
             }
             val settings = _state.value.recordingSettings.firstOrNull { it.recordingFormat.isSelected }
@@ -185,7 +190,9 @@ internal class SettingsViewModel @Inject constructor(
                     // Load the selected audio source from preferences
                     selectedAudioSource = prefs.settingAudioSource,
                     audioSourceOptions = supportedAudioSources(),
-                    publicRecordingDirName = publicDirName,
+                    publicRecordingDirName = if (
+                        recordingDirRequest == recordingDirAtStart && prefs.publicRecordingDirUri == publicDirUri
+                    ) publicDirName else _state.value.publicRecordingDirName,
                 )
             }
             recordsDataSource.removeOutdatedTrashRecords()
@@ -445,20 +452,26 @@ internal class SettingsViewModel @Inject constructor(
      * check and be reported as lost.
      */
     fun setPublicRecordingDir(uri: Uri) {
+        val request = ++recordingDirRequest
         viewModelScope.launch(ioDispatcher) {
-            try {
+            val name = try {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+                getTreeDisplayName(context, uri.toString()) ?: uri.toString()
             } catch (e: SecurityException) {
-                Timber.e(e, "Failed to take persistable permission for: $uri")
-                return@launch
+                Timber.e(e, "Failed to access the selected recording directory")
+                null
             }
-            prefs.publicRecordingDirUri = uri.toString()
-            val name = getTreeDisplayName(context, uri.toString()) ?: uri.toString()
             withContext(mainDispatcher) {
-                _state.value = _state.value.copy(publicRecordingDirName = name)
+                if (request != recordingDirRequest) return@withContext
+                if (name == null) {
+                    Toast.makeText(context, R.string.error_recording_dir_not_changed, Toast.LENGTH_SHORT).show()
+                } else {
+                    prefs.publicRecordingDirUri = uri.toString()
+                    _state.value = _state.value.copy(publicRecordingDirName = name)
+                }
             }
         }
     }
@@ -468,12 +481,9 @@ internal class SettingsViewModel @Inject constructor(
      * the directory is kept, so records already stored there remain accessible.
      */
     fun resetPublicRecordingDir() {
-        viewModelScope.launch(ioDispatcher) {
-            prefs.publicRecordingDirUri = null
-            withContext(mainDispatcher) {
-                _state.value = _state.value.copy(publicRecordingDirName = null)
-            }
-        }
+        recordingDirRequest++
+        prefs.publicRecordingDirUri = null
+        _state.value = _state.value.copy(publicRecordingDirName = null)
     }
 
     fun onAction(action: SettingsScreenAction) {
