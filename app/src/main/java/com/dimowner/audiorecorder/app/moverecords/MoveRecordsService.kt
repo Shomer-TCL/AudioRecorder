@@ -29,6 +29,7 @@ import com.dimowner.audiorecorder.app.main.MainActivity
 import com.dimowner.audiorecorder.data.FileRepository
 import com.dimowner.audiorecorder.data.Prefs
 import com.dimowner.audiorecorder.data.database.LocalRepository
+import com.dimowner.audiorecorder.exception.CantCreateFileException
 import com.dimowner.audiorecorder.util.OnCopyListener
 import com.dimowner.audiorecorder.util.copyFileToDir
 import timber.log.Timber
@@ -143,7 +144,16 @@ class MoveRecordsService : Service() {
 				loadingTasks.postRunnable {
 					val record = localRepository.getRecord(recId)
 					if (record != null) {
-						val destinationFile: File = fileRepository.provideRecordFile(record.nameWithExtension)
+						val destinationFile: File = try {
+							fileRepository.provideRecordFile(record.nameWithExtension)
+						} catch (e: CantCreateFileException) {
+							Timber.e(e, "Could not allocate move destination")
+							val name = record.name
+							copyTasks.postRunnable {
+								if (!isCancelMove) recordFailure(name)
+							}
+							return@postRunnable
+						}
 						updateNotificationText(record.name)
 						val sourceFilePath = record.path
 						record.path = destinationFile.absolutePath
