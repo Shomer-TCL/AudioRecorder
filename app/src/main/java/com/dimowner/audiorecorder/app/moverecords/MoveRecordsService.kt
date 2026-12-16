@@ -120,6 +120,20 @@ class MoveRecordsService : Service() {
 		var failed = 0
 		val totalCount = list.size
 		val oneRecordProgress = (100F / totalCount)
+		fun recordFailure(message: String?) {
+			failed++
+			copiedPercent += oneRecordProgress.toInt()
+			if (copied + failed == totalCount) {
+				val result = if (message == null && totalCount == 1) {
+					applicationContext.resources.getQuantityString(R.plurals.move_records_failed_count, 1, 1)
+				} else {
+					getResultMessage(message.orEmpty(), copied, failed, totalCount)
+				}
+				Toast.makeText(applicationContext, result, Toast.LENGTH_LONG).show()
+				moveListener?.onFinishMove()
+				stopService()
+			}
+		}
 		if (list.isEmpty()) {
 			stopService()
 		} else {
@@ -187,16 +201,14 @@ class MoveRecordsService : Service() {
 								}
 
 								override fun onError(message: String) {
-									failed++
-									copiedPercent += oneRecordProgress.toInt()
-									if (copied + failed == list.size) {
-										val text = getResultMessage(message, copied, failed, list.size)
-										Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
-										moveListener?.onFinishMove()
-										stopService()
-									}
+									recordFailure(message)
 								}
 							})
+					} else {
+						// Count retired IDs on the same queue as copy callbacks.
+						copyTasks.postRunnable {
+							if (!isCancelMove) recordFailure(null)
+						}
 					}
 				}
 			}
