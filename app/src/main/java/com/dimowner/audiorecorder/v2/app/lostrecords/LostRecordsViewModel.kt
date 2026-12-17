@@ -68,12 +68,10 @@ internal class LostRecordsViewModel @Inject constructor(
     fun deleteAllRecords() {
         viewModelScope.launch(ioDispatcher) {
             val recordIds = _state.value.records.map { it.recordId }
-            for (id in recordIds) {
-                recordsDataSource.deleteLostRecord(id)
-            }
+            val deletedIds = recordIds.filter { recordsDataSource.deleteLostRecord(it) }.toSet()
             withContext(mainDispatcher) {
                 _state.value = _state.value.copy(
-                    records = emptyList()
+                    records = _state.value.records.filterNot { it.recordId in deletedIds }
                 )
             }
         }

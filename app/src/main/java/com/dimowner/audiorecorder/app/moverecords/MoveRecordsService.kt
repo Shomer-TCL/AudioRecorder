@@ -160,10 +160,20 @@ class MoveRecordsService : Service() {
 								}
 
 								override fun onCopyFinish(message: String) {
+									val persisted = try {
+										localRepository.updateRecord(record)
+									} catch (e: Exception) {
+										Timber.e(e, "Could not save moved recording location")
+										false
+									}
+									if (!persisted) {
+										// Keep the original and the destination copy recoverable.
+										onError(record.name)
+										return
+									}
 									moveListener?.onRecordMoved()
 									copied++
 									copiedPercent += oneRecordProgress.toInt()
-									localRepository.updateRecord(record)
 									fileRepository.deleteRecordFile(sourceFilePath)
 									if (copied + failed == list.size) {
 										val text = getResultMessage(message, copied, failed, list.size)
@@ -195,7 +205,10 @@ class MoveRecordsService : Service() {
 
 	private fun getResultMessage(name: String, copied: Int, failed: Int, size: Int): String {
 		return if (size == 1) {
-			applicationContext.resources.getString(R.string.move_record_success, name)
+			applicationContext.resources.getString(
+				if (copied == 1) R.string.move_record_success else R.string.move_record_failed,
+				name,
+			)
 		} else if (copied == size) {
 			applicationContext.resources.getQuantityString(R.plurals.move_records_success_count, copied, copied)
 		} else if (failed == size) {

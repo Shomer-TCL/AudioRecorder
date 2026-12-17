@@ -33,13 +33,20 @@ fun isOk(keyCode: Int): Boolean =
  */
 class OkHold {
     private var held = false
+    private var armedKey: Int? = null
+    private var armedDownTime = 0L
 
-    fun onDown(event: KeyEvent): Boolean {
-        if (event.repeatCount == 0) {
+    fun onDown(event: KeyEvent): Boolean =
+        onDown(event.keyCode, event.downTime, event.repeatCount)
+
+    internal fun onDown(keyCode: Int, downTime: Long, repeatCount: Int): Boolean {
+        if (repeatCount == 0) {
             held = false
+            armedKey = keyCode
+            armedDownTime = downTime
             return false
         }
-        if (held) return false
+        if (held || armedKey != keyCode || armedDownTime != downTime) return false
         held = true
         return true
     }
@@ -47,6 +54,7 @@ class OkHold {
     fun onUp(): Boolean {
         val wasHeld = held
         held = false
+        armedKey = null
         return wasHeld
     }
 }

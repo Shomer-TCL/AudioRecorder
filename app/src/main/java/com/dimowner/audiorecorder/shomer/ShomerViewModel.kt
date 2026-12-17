@@ -147,6 +147,7 @@ class ShomerViewModel @Inject constructor(
     private var messageJob: Job? = null
     private var undoJob: Job? = null
     private var trashJob: Job? = null
+    private var recordsLoadGeneration = 0L
     private var lastHoldSeek = 0L
 
     private val recConnection = object : ServiceConnection {
@@ -757,11 +758,18 @@ class ShomerViewModel @Inject constructor(
     }
 
     fun loadRecords(selectId: Long = -1) {
+        val generation = ++recordsLoadGeneration
+        val sortOrder = prefs.recordsSortOrder
         viewModelScope.launch {
             val list = withContext(io) {
-                try { records.getRecords(1, LIST_PAGE_SIZE, prefs.recordsSortOrder) } catch (e: Exception) {
-                    Timber.e(e); emptyList()
-                }
+                try { records.getRecords(1, LIST_PAGE_SIZE, sortOrder) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { Timber.e(e); null }
+            }
+            if (generation != recordsLoadGeneration) return@launch
+            if (list == null) {
+                showMessage("Couldn't load recordings")
+                return@launch
             }
             val keepId = if (selectId >= 0) selectId else s.records.getOrNull(s.selected)?.id ?: -1
             var sel = list.indexOfFirst { it.id == keepId }
