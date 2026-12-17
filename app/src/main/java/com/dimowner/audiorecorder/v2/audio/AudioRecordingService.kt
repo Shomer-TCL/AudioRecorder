@@ -273,8 +273,17 @@ class AudioRecordingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        audioRecorder = audioRecorderDelegate.provideAudioRecorder()
-        subscribeRecorderEvents()
+        // Notification pause/stop commands must not replace the recorder chosen for this
+        // session or cancel the event collector while it is saving a stopped recording.
+        if (!::audioRecorder.isInitialized || intent?.action == ACTION_START_RECORDING) {
+            val selected = audioRecorderDelegate.provideAudioRecorder()
+            if (!::audioRecorder.isInitialized || audioRecorder !== selected) {
+                audioRecorder = selected
+                subscribeRecorderEvents()
+            } else if (subscriptionJob?.isActive != true) {
+                subscribeRecorderEvents()
+            }
+        }
         when (intent?.action) {
             ACTION_START_RECORDING -> {
                 // Recording and playback must never overlap, and the stop belongs here rather
@@ -447,7 +456,15 @@ class AudioRecordingService : Service() {
             // recovery before telling the user the recording is lost.
             val recordedRecordId = prefs.recordedRecordId
             prefs.recordedRecordId = -1
-            if (recordedRecordId < 0 || !recoverUnfinalizedRecord(recordedRecordId)) {
+            val recovered = try {
+                recordedRecordId >= 0 && recoverUnfinalizedRecord(recordedRecordId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Could not recover stopped recording")
+                false
+            }
+            if (!recovered) {
                 showRecorderError(exception)
             }
             stopForegroundService()
@@ -907,13 +924,37 @@ class AudioRecordingService : Service() {
     }
 
     private suspend fun handleRecordingStopped(isNotMaxDurationHandling: Boolean = true): Long? {
+        val recordedRecordId = prefs.recordedRecordId
+        if (recordedRecordId < 0) return null
+        // Claim this ID before switching dispatchers; don't clear a later session's ID on IO.
+        prefs.recordedRecordId = -1
+        val savedRecordId = try {
+            finalizeStoppedRecording(recordedRecordId, isNotMaxDurationHandling)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "Could not finalize stopped recording")
+            emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                applicationContext.getString(R.string.msg_save_recording_failed)
+            ))
+            null
+        }
+        if (isNotMaxDurationHandling) {
+            resetRecordedRecordPartCounter()
+            stopForegroundService()
+        }
+        return savedRecordId
+    }
+
+    private suspend fun finalizeStoppedRecording(
+        recordedRecordId: Long,
+        isNotMaxDurationHandling: Boolean,
+    ): Long? {
         // - Read recorded file info
         // - Update recorded file duration, size, format, bitrate, sample rate, channel count
         // - Move updated to recycle if requested to delete the record, otherwise set it as active record
         return withContext(ioDispatcher) {
             var savedRecordId: Long? = null
-            val recordedRecordId = prefs.recordedRecordId
-            prefs.recordedRecordId = -1
             if (recordedRecordId >= 0) {
                 val record = recordsDataSource.getRecord(recordedRecordId)
                 if (record != null) {
@@ -974,10 +1015,6 @@ class AudioRecordingService : Service() {
                     emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
                         applicationContext.getString(R.string.msg_save_recording_failed)
                     ))
-                }
-                if (isNotMaxDurationHandling) {
-                    resetRecordedRecordPartCounter()
-                    stopForegroundService()
                 }
             }
             savedRecordId
@@ -1049,12 +1086,19 @@ class AudioRecordingService : Service() {
     }
 
     private fun decodeRecord(recordId: Long, path: String, durationMills: Long) {
-        DecodeService.startNotificationV2(
-            applicationContext,
-            recordId,
-            path,
-            durationMills
-        )
+        try {
+            DecodeService.startNotificationV2(
+                applicationContext,
+                recordId,
+                path,
+                durationMills
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            // The recording and its initial waveform are already saved.
+            Timber.e(e, "Could not start waveform decoding after recording was saved")
+        }
     }
 
     private fun startNotificationUpdates() {
