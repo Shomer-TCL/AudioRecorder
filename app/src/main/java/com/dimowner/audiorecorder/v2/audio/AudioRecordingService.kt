@@ -906,11 +906,12 @@ class AudioRecordingService : Service() {
         audioRecorder.stopRecording()
     }
 
-    private suspend fun handleRecordingStopped(isNotMaxDurationHandling: Boolean = true) {
+    private suspend fun handleRecordingStopped(isNotMaxDurationHandling: Boolean = true): Long? {
         // - Read recorded file info
         // - Update recorded file duration, size, format, bitrate, sample rate, channel count
         // - Move updated to recycle if requested to delete the record, otherwise set it as active record
-        withContext(ioDispatcher) {
+        return withContext(ioDispatcher) {
+            var savedRecordId: Long? = null
             val recordedRecordId = prefs.recordedRecordId
             prefs.recordedRecordId = -1
             if (recordedRecordId >= 0) {
@@ -945,6 +946,7 @@ class AudioRecordingService : Service() {
                         recordingState = RecordingState.STOPPED,
                     )
                     if (success) {
+                        savedRecordId = recordedRecordId
                         prefs.activeRecordId = recordedRecordId
                         //Record saved successfully
                         emitEvent(AudioRecordingServiceEvent.ShowInfoSnack(
@@ -978,6 +980,7 @@ class AudioRecordingService : Service() {
                     stopForegroundService()
                 }
             }
+            savedRecordId
         }
     }
 
@@ -1155,15 +1158,20 @@ class AudioRecordingService : Service() {
     }
 
     private suspend fun handleMaxDurationReachedInternal() {
-        // Save the current recording first
-        handleRecordingStopped(isNotMaxDurationHandling = false)
-
-        val partCounter = prefs.recordedRecordPartCounter
-        val activeRecord = withContext(ioDispatcher) {
-            recordsDataSource.getActiveRecord()
+        // Address this saved segment by ID; the global active record may be an unrelated file.
+        val savedRecordId = handleRecordingStopped(isNotMaxDurationHandling = false)
+        if (savedRecordId == null) {
+            resetRecordedRecordPartCounter()
+            stopForegroundService()
+            return
         }
 
-        activeRecord?.let {
+        val partCounter = prefs.recordedRecordPartCounter
+        val savedRecord = withContext(ioDispatcher) {
+            recordsDataSource.getRecord(savedRecordId)
+        }
+
+        savedRecord?.let {
             val baseName = prefs.recordedRecordBaseName
             if (baseName != null) {
                 // Rename saved record to record name and part 1 at the end.
@@ -1197,9 +1205,9 @@ class AudioRecordingService : Service() {
                 handleStartRecording(prefs.settingNamingFormat.getNewRecordName(prefs))
             }
         } ?: run {
-            // Failed to get active record after max duration was reached.
+            // Failed to get saved segment after max duration was reached.
             // The current part was already saved; we can't start the next part, so stop the service.
-            Timber.e("AudioRecordingService: failed to get active record after max duration reached")
+            Timber.e("AudioRecordingService: failed to get saved segment after max duration reached")
             emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
                 applicationContext.getString(R.string.error_on_recording)
             ))
