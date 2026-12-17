@@ -272,7 +272,17 @@ class AudioRecordingService : Service() {
         return binder
     }
 
+    private val recordingStartClaim = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Claim this external session before selecting a recorder or changing projection,
+        // naming and segment state. Rollovers remain internal to the claimed session.
+        if (intent?.action == ACTION_START_RECORDING &&
+            !recordingStartClaim.compareAndSet(false, true)
+        ) {
+            Timber.d("Ignoring duplicate recording start while a session owns the service")
+            return START_STICKY
+        }
         // Notification pause/stop commands must not replace the recorder chosen for this
         // session or cancel the event collector while it is saving a stopped recording.
         if (!::audioRecorder.isInitialized || intent?.action == ACTION_START_RECORDING) {
@@ -855,6 +865,8 @@ class AudioRecordingService : Service() {
         // user revoked the capture from the system UI mid-recording.
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
+                // The callback can already be queued when its projection is released.
+                if (mediaProjection !== projection) return
                 Timber.d("MediaProjection stopped by the system or the user")
                 if (audioRecorder.isRecording) audioRecorder.stopRecording()
             }
@@ -1083,6 +1095,7 @@ class AudioRecordingService : Service() {
         stopNotificationUpdates()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        recordingStartClaim.set(false)
     }
 
     private fun decodeRecord(recordId: Long, path: String, durationMills: Long) {
