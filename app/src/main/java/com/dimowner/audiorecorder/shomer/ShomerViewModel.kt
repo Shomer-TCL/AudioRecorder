@@ -10,7 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.ResultReceiver
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.text.TextRange
@@ -245,6 +249,7 @@ class ShomerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        playbackRequest = null
         player.removePlayerCallback(playerCallback)
         recJobs.forEach { it.cancel() }
         if (recBound) {
@@ -742,16 +747,31 @@ class ShomerViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- play
 
+    private var playbackRequest: Any? = null
+
     private fun playingIndex(): Int = s.records.indexOfFirst { it.id == s.playingId }
 
     private fun play(r: Record) {
         if (s.isRecording) { showMessage("Stop recording first"); return }
         if (s.isPlaybackActive) player.stop()
         player.setPlaybackSpeed(s.speed.value)
-        if (!requestAudioService("Couldn't start playback") {
-                AudioPlaybackService.startServiceForeground(app, r.name, r.path, r.durationMills)
+        val token = Any()
+        playbackRequest = token
+        val refusal = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                if (resultCode != AudioPlaybackService.RESULT_PLAYBACK_REFUSED || playbackRequest !== token) return
+                playbackRequest = null
+                if (s.playingId == r.id) s = s.copy(playingId = -1, isPaused = false, positionMs = 0)
+                showMessage("Can't play this recording")
             }
-        ) return
+        }
+        if (!requestAudioService("Couldn't start playback") {
+                AudioPlaybackService.startServiceForeground(app, r.name, r.path, r.durationMills, refusal)
+            }
+        ) {
+            if (playbackRequest === token) playbackRequest = null
+            return
+        }
         prefs.activeRecordId = r.id
         val idx = s.records.indexOfFirst { it.id == r.id }
         s = s.copy(

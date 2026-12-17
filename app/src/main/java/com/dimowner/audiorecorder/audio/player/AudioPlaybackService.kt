@@ -28,6 +28,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ResultReceiver
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.dimowner.audiorecorder.AppConstants
@@ -54,13 +55,23 @@ class AudioPlaybackService : Service() {
         const val EXTRA_FILE_PATH = "extra_file_path"
         const val EXTRA_FILE_NAME = "extra_file_name"
         const val EXTRA_DURATION = "extra_duration"
+        private const val EXTRA_REFUSAL_RECEIVER = "extra_playback_refusal_receiver"
+        const val RESULT_PLAYBACK_REFUSED = 1
 
         fun startServiceForeground(context: Context, name: String, path: String, durationMills: Long) {
+            startServiceForeground(context, name, path, durationMills, null)
+        }
+
+        fun startServiceForeground(
+            context: Context, name: String, path: String, durationMills: Long,
+            refusalReceiver: ResultReceiver?,
+        ) {
             val intent = Intent(context, AudioPlaybackService::class.java)
             intent.setAction(ACTION_START_PLAYBACK)
             intent.putExtra(EXTRA_FILE_PATH, path)
             intent.putExtra(EXTRA_FILE_NAME, name)
             intent.putExtra(EXTRA_DURATION, durationMills)
+            if (refusalReceiver != null) intent.putExtra(EXTRA_REFUSAL_RECEIVER, refusalReceiver)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -225,7 +236,10 @@ class AudioPlaybackService : Service() {
         play(filePath, fileName, duration, null)
     }
 
-    private fun play(filePath: String, fileName: String, duration: Long, startId: Int?) {
+    private fun play(
+        filePath: String, fileName: String, duration: Long, startId: Int?,
+        refusalReceiver: ResultReceiver? = null,
+    ) {
         val proposed = PlaybackState(trackName = fileName, duration = duration)
         if (!ownsPlayback) {
             try {
@@ -234,7 +248,11 @@ class AudioPlaybackService : Service() {
                 throw canceled
             } catch (failure: RuntimeException) {
                 Timber.e(failure, "Could not promote playback")
-                Toast.makeText(applicationContext, R.string.error_failed_to_init_player, Toast.LENGTH_SHORT).show()
+                if (refusalReceiver == null) {
+                    Toast.makeText(applicationContext, R.string.error_failed_to_init_player, Toast.LENGTH_SHORT).show()
+                } else {
+                    refusalReceiver.send(RESULT_PLAYBACK_REFUSED, null)
+                }
                 if (startId == null) stopSelf() else stopSelf(startId)
                 return
             }
@@ -282,7 +300,9 @@ class AudioPlaybackService : Service() {
         val duration = intent.getLongExtra(EXTRA_DURATION, 0L)
 
         if (filePath != null) {
-            play(filePath, fileName, duration, startId)
+            @Suppress("DEPRECATION")
+            val refusalReceiver = intent.getParcelableExtra<ResultReceiver>(EXTRA_REFUSAL_RECEIVER)
+            play(filePath, fileName, duration, startId, refusalReceiver)
         }
     }
 
