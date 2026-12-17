@@ -75,6 +75,7 @@ class AudioPlaybackService : Service() {
 
     private val notificationHandler = Handler(Looper.getMainLooper())
     private var notificationManager: NotificationManager? = null
+    private var playerCallback: PlayerContractNew.PlayerCallback? = null
 
     private val _playbackState = MutableStateFlow(PlaybackState())
 
@@ -118,6 +119,9 @@ class AudioPlaybackService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        val callback = playerCallback
+        playerCallback = null
+        callback?.let { audioPlayer.removePlayerCallback(it) }
         stopNotificationUpdates()
         if (audioPlayer.isPlaying() || audioPlayer.isPaused()) {
             audioPlayer.stop()
@@ -146,8 +150,9 @@ class AudioPlaybackService : Service() {
     }
 
     private fun setupPlayerCallbacks() {
-        audioPlayer.addPlayerCallback(object : PlayerContractNew.PlayerCallback {
+        val callback = object : PlayerContractNew.PlayerCallback {
             override fun onStartPlay() {
+                if (playerCallback !== this) return
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = true,
                     isPaused = false
@@ -157,12 +162,14 @@ class AudioPlaybackService : Service() {
             }
 
             override fun onPlayProgress(mills: Long) {
+                if (playerCallback !== this) return
                 _playbackState.value = _playbackState.value.copy(
                     currentPositionMills = mills
                 )
             }
 
             override fun onPausePlay() {
+                if (playerCallback !== this) return
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = false,
                     isPaused = true
@@ -171,12 +178,14 @@ class AudioPlaybackService : Service() {
             }
 
             override fun onSeek(mills: Long) {
+                if (playerCallback !== this) return
                 _playbackState.value = _playbackState.value.copy(
                     currentPositionMills = mills
                 )
             }
 
             override fun onStopPlay() {
+                if (playerCallback !== this) return
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = false,
                     isPaused = false,
@@ -190,6 +199,7 @@ class AudioPlaybackService : Service() {
             }
 
             override fun onError(throwable: AppException) {
+                if (playerCallback !== this) return
                 Timber.e(throwable)
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = false,
@@ -200,7 +210,9 @@ class AudioPlaybackService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
-        })
+        }
+        playerCallback = callback
+        audioPlayer.addPlayerCallback(callback)
     }
 
     fun play(filePath: String, fileName: String, duration: Long) {

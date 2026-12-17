@@ -296,25 +296,43 @@ class AudioRecordingService : Service() {
         }
         when (intent?.action) {
             ACTION_START_RECORDING -> {
-                // Recording and playback must never overlap, and the stop belongs here rather
-                // than at the call sites: this is the one point every entry into recording goes
-                // through, including the home screen widget, which otherwise records over the
-                // track that is playing.
-                stopPlaybackBeforeRecording()
-                // The projection has to exist before handleStartRecording() picks an input, but
-                // it can only be created once the service is foreground with the mediaProjection
-                // type (enforced from Android 14), hence this ordering.
-                val useSystemAudio = isSystemAudioSelected() && intent.hasProjectionConsent()
-                // Must call startForeground() synchronously before any async work
-                // to satisfy the foreground service contract and avoid ANR.
-                startForegroundWithNotification(withMediaProjection = useSystemAudio)
-                if (useSystemAudio) {
-                    createMediaProjection(intent)
-                    if (mediaProjection == null) {
-                        // The recording falls back to the microphone, so drop the type it no
-                        // longer backs rather than running as a projection service holding none.
-                        startForegroundWithNotification(withMediaProjection = false)
+                try {
+                    // Recording and playback must never overlap, and the stop belongs here rather
+                    // than at the call sites: this is the one point every entry into recording goes
+                    // through, including the home screen widget, which otherwise records over the
+                    // track that is playing.
+                    stopPlaybackBeforeRecording()
+                    // The projection has to exist before handleStartRecording() picks an input, but
+                    // it can only be created once the service is foreground with the mediaProjection
+                    // type (enforced from Android 14), hence this ordering.
+                    val useSystemAudio = isSystemAudioSelected() && intent.hasProjectionConsent()
+                    // Must call startForeground() synchronously before any async work
+                    // to satisfy the foreground service contract and avoid ANR.
+                    startForegroundWithNotification(withMediaProjection = useSystemAudio)
+                    if (useSystemAudio) {
+                        createMediaProjection(intent)
+                        if (mediaProjection == null) {
+                            // The recording falls back to the microphone, so drop the type it no
+                            // longer backs rather than running as a projection service holding none.
+                            startForegroundWithNotification(withMediaProjection = false)
+                        }
                     }
+                } catch (canceled: kotlinx.coroutines.CancellationException) {
+                    throw canceled
+                } catch (failure: RuntimeException) {
+                    Timber.e(failure, "Could not prepare foreground recording")
+                    emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                        applicationContext.getString(R.string.error_on_recording)
+                    ))
+                    try {
+                        stopForegroundService()
+                    } catch (cleanupFailure: RuntimeException) {
+                        Timber.e(cleanupFailure, "Could not fully clean up foreground recording setup")
+                        stopSelf(startId)
+                    } finally {
+                        recordingStartClaim.set(false)
+                    }
+                    return START_NOT_STICKY
                 }
                 serviceScope.launch {
                     val recordName = prefs.settingNamingFormat.getNewRecordName(prefs)
@@ -871,8 +889,9 @@ class AudioRecordingService : Service() {
                 if (audioRecorder.isRecording) audioRecorder.stopRecording()
             }
         }
-        projection.registerCallback(callback, mainHandler)
+        // Keep ownership even if registration fails so the refusal path can stop it.
         mediaProjection = projection
+        projection.registerCallback(callback, mainHandler)
         mediaProjectionCallback = callback
     }
 
