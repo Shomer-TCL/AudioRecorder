@@ -174,15 +174,13 @@ class RecordsDataSourceImplTest {
         val description = "A note for this record"
 
         every { recordDao.getRecordById(id) } returns testRecordEntity
-        every { recordDao.updateRecord(any()) } returns 1
+        every { recordDao.updateDescription(id, any(), any()) } returns 1
 
         val result = recordsDataSourceImpl.updateRecordDescription(id, description, writeToFile = false)
 
         assertTrue(result)
         verify(exactly = 1) {
-            recordDao.updateRecord(
-                testRecordEntity.toRecord().copy(description = description).toRecordEntity()
-            )
+            recordDao.updateDescription(id, testRecordEntity.path, description)
         }
     }
 
@@ -201,7 +199,7 @@ class RecordsDataSourceImplTest {
             every { AudioFileIO.write(audioFileMock) } just Runs
 
             every { recordDao.getRecordById(id) } returns entityWithRealPath
-            every { recordDao.updateRecord(any()) } returns 1
+            every { recordDao.updateDescription(id, entityWithRealPath.path, "some description") } returns 1
 
             recordsDataSourceImpl.updateRecordDescription(
                 id,
@@ -225,7 +223,7 @@ class RecordsDataSourceImplTest {
         val result = recordsDataSourceImpl.updateRecordDescription(id, "note", writeToFile = true)
 
         assertFalse(result)
-        verify(exactly = 0) { recordDao.updateRecord(any()) }
+        verify(exactly = 0) { recordDao.updateDescription(id, any(), any()) }
     }
 
     @Test
@@ -234,15 +232,13 @@ class RecordsDataSourceImplTest {
         val longDescription = "A".repeat(600)
 
         every { recordDao.getRecordById(id) } returns testRecordEntity
-        every { recordDao.updateRecord(any()) } returns 1
+        every { recordDao.updateDescription(id, any(), any()) } returns 1
 
         val result = recordsDataSourceImpl.updateRecordDescription(id, longDescription, writeToFile = false)
 
         assertTrue(result)
         verify(exactly = 1) {
-            recordDao.updateRecord(
-                testRecordEntity.toRecord().copy(description = "A".repeat(500)).toRecordEntity()
-            )
+            recordDao.updateDescription(id, testRecordEntity.path, "A".repeat(500))
         }
     }
 
@@ -252,16 +248,25 @@ class RecordsDataSourceImplTest {
         val description500 = "B".repeat(500)
 
         every { recordDao.getRecordById(id) } returns testRecordEntity
-        every { recordDao.updateRecord(any()) } returns 1
+        every { recordDao.updateDescription(id, any(), any()) } returns 1
 
         val result = recordsDataSourceImpl.updateRecordDescription(id, description500, writeToFile = false)
 
         assertTrue(result)
         verify(exactly = 1) {
-            recordDao.updateRecord(
-                testRecordEntity.toRecord().copy(description = description500).toRecordEntity()
-            )
+            recordDao.updateDescription(id, testRecordEntity.path, description500)
         }
+    }
+
+    @Test
+    fun test_updateRecordDescription_returns_false_when_path_no_longer_matches() = runBlocking {
+        val id = 101L
+        every { recordDao.getRecordById(id) } returns testRecordEntity
+        every { recordDao.updateDescription(id, testRecordEntity.path, "note") } returns 0
+
+        assertFalse(recordsDataSourceImpl.updateRecordDescription(id, "note", writeToFile = true))
+        verify(exactly = 1) { recordDao.updateDescription(id, testRecordEntity.path, "note") }
+        verify(exactly = 0) { recordDao.updateRecord(any()) }
     }
 
     @Test
