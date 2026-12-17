@@ -230,7 +230,7 @@ class RecordsDataSourceImpl @Inject internal constructor(
             val record = getRecord(recordId)
             if (record != null) {
                 val truncated = description.take(RECORD_DESCRIPTION_MAX_LENGTH)
-                val updated = updateRecord(record.copy(description = truncated))
+                val updated = recordDao.updateDescription(recordId, record.path, truncated) == 1
                 if (updated) {
                     if (record.path.isContentUri()) {
                         //Comment tags are not written for records in a public directory:
