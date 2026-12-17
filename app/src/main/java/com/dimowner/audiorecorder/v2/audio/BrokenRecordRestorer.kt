@@ -64,7 +64,16 @@ import javax.inject.Singleton
  *   re-framed as a standalone AMR file and muxed back into a valid 3GP container.
  */
 @Singleton
-class BrokenRecordRestorer @Inject constructor() {
+class BrokenRecordRestorer internal constructor(
+    private val wavDurationProbe: ((String) -> Long?)?,
+) {
+
+    @Inject constructor() : this(null)
+
+    private fun readWavDuration(path: String): Long? {
+        val probe = wavDurationProbe
+        return if (probe == null) tryReadWithExtractor(path) else probe(path)
+    }
 
     /**
      * Attempts to restore a broken audio recording file.
@@ -355,7 +364,7 @@ class BrokenRecordRestorer @Inject constructor() {
 
         if (hasValidHeader) {
             // Header looks correct already — verify the file is actually playable.
-            val duration = tryReadWithExtractor(file.absolutePath)
+            val duration = readWavDuration(file.absolutePath)
             return if (duration != null) {
                 Timber.d("WAV file already has valid header and is readable: ${file.absolutePath}")
                 RestoreResult.AlreadyReadable(duration)
@@ -407,7 +416,7 @@ class BrokenRecordRestorer @Inject constructor() {
                 ))
             }
 
-            val duration = tryReadWithExtractor(repaired.absolutePath)
+            val duration = readWavDuration(repaired.absolutePath)
             if (duration == null || duration <= 0L) {
                 return RestoreResult.Failed("Repaired WAV could not be read; original retained")
             }

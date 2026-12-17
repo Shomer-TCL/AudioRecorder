@@ -45,7 +45,18 @@ class BrokenRecordRestorerWavTest {
 
     @Before
     fun setUp() {
-        restorer = BrokenRecordRestorer()
+        // Plain JVM stand-in for the Android playback probe. Inspect the actual candidate.
+        restorer = BrokenRecordRestorer { path ->
+            val file = File(path)
+            if (!hasRiffMagic(file) || file.length() <= 44 ||
+                readRiffChunkSize(file) != file.length() - 8 ||
+                readDataChunkSize(file) != file.length() - 44
+            ) null else RandomAccessFile(file, "r").use { raf ->
+                raf.seek(28)
+                val rate = Integer.reverseBytes(raf.readInt()).toLong() and 0xffffffffL
+                if (rate == 0L) null else (file.length() - 44) * 1_000_000L / rate
+            }
+        }
     }
 
     @After
@@ -80,12 +91,7 @@ class BrokenRecordRestorerWavTest {
     /**
      * Creates a WAV file with a valid RIFF header already written (as WavRecorderV2
      * does on a clean stop), to test the AlreadyReadable path.
-     *
-     * NOTE: Because these unit tests run on the JVM (no MediaExtractor), the
-     * tryReadWithExtractor() inside BrokenRecordRestorer will always return null.
-     * Therefore a file with a valid RIFF header but still unreadable by
-     * MediaExtractor will be re-written, and the restorer returns Success via
-     * the calculated-duration fallback — which is still an acceptable outcome.
+
      */
     private fun createValidWavFile(
         pcmFrames: Int = 44100,
@@ -298,9 +304,7 @@ class BrokenRecordRestorerWavTest {
     }
 
     @Test
-    fun `restore WAV file with already valid header rewrites header and returns Success`() {
-        // On JVM, MediaExtractor is unavailable so tryReadWithExtractor always returns null.
-        // The restorer falls back to rewriting and using calculated duration.
+    fun `restore WAV file with already valid header returns AlreadyReadable`() {
         val file = createValidWavFile()
 
         val result = restorer.restoreFile(
@@ -309,14 +313,21 @@ class BrokenRecordRestorerWavTest {
             channelCount = channelCount,
         )
 
-        // We expect either AlreadyReadable (on Android with MediaExtractor) or
-        // Success (on JVM where MediaExtractor is unavailable — calculated duration path).
-        assertTrue(
-            "Expected AlreadyReadable or Success but got $result",
-            result is BrokenRecordRestorer.RestoreResult.AlreadyReadable ||
-            result is BrokenRecordRestorer.RestoreResult.Success
-        )
+        assertTrue("Expected AlreadyReadable but got $result", result is BrokenRecordRestorer.RestoreResult.AlreadyReadable)
         assertTrue("RIFF magic should still be present", hasRiffMagic(file))
+    }
+
+    @Test
+    fun `failed playback validation leaves original WAV untouched`() {
+        val file = createValidWavFile()
+        val original = file.readBytes()
+        val result = BrokenRecordRestorer { null }.restoreFile(
+            filePath = file.absolutePath,
+            sampleRate = sampleRate,
+            channelCount = channelCount,
+        )
+        assertTrue(result is BrokenRecordRestorer.RestoreResult.Failed)
+        assertTrue(original.contentEquals(file.readBytes()))
     }
 
     @Test
