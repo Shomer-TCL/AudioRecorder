@@ -265,7 +265,7 @@ class DecodeService : Service() {
 
 	private fun startDecodeV2(recordId: Long, path: String, durationMills: Long) {
 		isCancel = false
-		startNotification()
+		startNotification(useShomerUi = true)
 		processingTasks.postRunnable {
 			var prevTime: Long = 0
 			if (durationMills < DECODE_DURATION) {
@@ -329,14 +329,19 @@ class DecodeService : Service() {
 	 * result is only a waveform.
 	 */
 	@SuppressLint("WrongConstant")
-	private fun startNotification() {
+	private fun startNotification(useShomerUi: Boolean = false) {
 		notificationManager = NotificationManagerCompat.from(this)
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 			createNotificationChannel(CHANNEL_ID, CHANNEL_NAME)
 		}
 		// Create notification default intent.
-		val intent = Intent(applicationContext, MainActivity::class.java)
-		intent.flags = Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP
+		val intent = if (useShomerUi) {
+			Intent(applicationContext, com.dimowner.audiorecorder.shomer.ShomerActivity::class.java)
+				.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+		} else {
+			Intent(applicationContext, MainActivity::class.java)
+				.addFlags(Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP)
+		}
 		contentPendingIntent = PendingIntent.getActivity(applicationContext, 0, intent, PENDING_INTENT_FLAGS)
 		try {
 			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {

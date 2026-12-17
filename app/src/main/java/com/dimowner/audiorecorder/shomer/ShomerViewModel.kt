@@ -74,7 +74,7 @@ sealed class Overlay {
     data class Menu(val title: String, val items: List<MenuItem>, val selected: Int = 0) : Overlay()
     data class Rename(val recordId: Long, val text: TextFieldValue) : Overlay()
     data class Info(val title: String, val lines: List<String>) : Overlay()
-    data class Trash(val records: List<Record>, val selected: Int = 0) : Overlay()
+    data class Trash(val records: List<Record>, val selected: Int = 0, val session: Any = Any()) : Overlay()
 }
 
 data class ShomerState(
@@ -968,22 +968,66 @@ class ShomerViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- trash
 
+    private var trashOpenGeneration = 0L
+
     private fun openTrash() {
+        val owner = s.topOverlay ?: return
+        val generation = ++trashOpenGeneration
         viewModelScope.launch {
-            val list = withContext(io) { records.getMovedToRecycleRecords() }
+            val list = withContext(io) {
+                try {
+                    records.getMovedToRecycleRecords()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e)
+                    null
+                }
+            }
+            if (generation != trashOpenGeneration || s.topOverlay !== owner) return@launch
+            if (list == null) {
+                showMessage("Couldn't load Trash")
+                return@launch
+            }
             pushOverlay(Overlay.Trash(list))
         }
     }
 
-    private fun reloadTrash() {
+    private var trashReloadGeneration = 0L
+
+    private fun reloadTrash(session: Any) {
+        if (s.overlays.none { it is Overlay.Trash && it.session === session }) return
+        val generation = ++trashReloadGeneration
         viewModelScope.launch {
-            val list = withContext(io) { records.getMovedToRecycleRecords() }
-            val top = s.topOverlay as? Overlay.Trash ?: return@launch
-            replaceTop(top.copy(records = list, selected = top.selected.coerceAtMost((list.size - 1).coerceAtLeast(0))))
+            val list = withContext(io) {
+                try {
+                    records.getMovedToRecycleRecords()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e)
+                    null
+                }
+            }
+            if (generation != trashReloadGeneration) return@launch
+            val index = s.overlays.indexOfLast { it is Overlay.Trash && it.session === session }
+            if (index < 0) return@launch
+            val current = s.overlays[index] as Overlay.Trash
+            if (list == null) {
+                showMessage("Couldn't refresh Trash")
+                return@launch
+            }
+            val currentId = current.records.getOrNull(current.selected)?.id
+            val selected = list.indexOfFirst { it.id == currentId }
+                .takeIf { it >= 0 } ?: current.selected.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+            val overlays = s.overlays.toMutableList()
+            overlays[index] = current.copy(records = list, selected = selected)
+            s = s.copy(overlays = overlays)
         }
     }
 
     private fun openTrashItemMenu(r: Record) {
+        val session = (s.topOverlay as? Overlay.Trash)?.session ?: return
         pushOverlay(
             Overlay.Menu(
                 r.name,
@@ -994,7 +1038,7 @@ class ShomerViewModel @Inject constructor(
                             val restored = withContext(io) {
                                 attemptTrashChange { records.restoreRecordFromRecycle(r.id) } == true
                             }
-                            reloadTrash()
+                            reloadTrash(session)
                             loadRecords()
                             showMessage(if (restored) "Restored" else "Couldn't restore recording.")
                         }
@@ -1005,7 +1049,7 @@ class ShomerViewModel @Inject constructor(
                                 val deleted = withContext(io) {
                                     attemptTrashChange { records.deleteRecordAndFileForever(r.id) } == true
                                 }
-                                reloadTrash()
+                                reloadTrash(session)
                                 showMessage(if (deleted) "Deleted" else "Couldn't delete recording.")
                             }
                         }
@@ -1017,6 +1061,7 @@ class ShomerViewModel @Inject constructor(
 
     private fun openTrashMenu() {
         val top = s.topOverlay as? Overlay.Trash ?: return
+        val session = top.session
         pushOverlay(
             Overlay.Menu(
                 "Trash",
@@ -1027,7 +1072,7 @@ class ShomerViewModel @Inject constructor(
                                 val cleared = withContext(io) {
                                     attemptTrashChange { records.clearRecycle() } == true
                                 }
-                                reloadTrash()
+                                reloadTrash(session)
                                 showMessage(if (cleared) "Trash emptied" else "Couldn't fully empty Trash.")
                             }
                         }
