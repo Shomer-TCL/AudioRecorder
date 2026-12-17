@@ -479,8 +479,12 @@ class ShomerViewModel @Inject constructor(
         if (s.isRecording) return
         if (s.isPlaybackActive) player.stop()
         refreshFormat()
-        s = s.copy(lastSaved = null)
-        AudioRecordingService.startServiceForeground(app)
+        if (requestAudioService("Couldn't start recording") {
+                AudioRecordingService.startServiceForeground(app)
+            }
+        ) {
+            s = s.copy(lastSaved = null)
+        }
     }
 
     private fun onRecordingEvent(ev: AudioRecordingServiceEvent?) {
@@ -743,14 +747,30 @@ class ShomerViewModel @Inject constructor(
     private fun play(r: Record) {
         if (s.isRecording) { showMessage("Stop recording first"); return }
         if (s.isPlaybackActive) player.stop()
+        player.setPlaybackSpeed(s.speed.value)
+        if (!requestAudioService("Couldn't start playback") {
+                AudioPlaybackService.startServiceForeground(app, r.name, r.path, r.durationMills)
+            }
+        ) return
         prefs.activeRecordId = r.id
         val idx = s.records.indexOfFirst { it.id == r.id }
         s = s.copy(
             playingId = r.id, isPaused = false, positionMs = 0, durationMs = r.durationMills,
             selected = if (idx >= 0) idx else s.selected,
         )
-        player.setPlaybackSpeed(s.speed.value)
-        AudioPlaybackService.startServiceForeground(app, r.name, r.path, r.durationMills)
+    }
+
+    private fun requestAudioService(errorMessage: String, request: () -> Unit): Boolean {
+        try {
+            request()
+            return true
+        } catch (e: IllegalStateException) {
+            Timber.e(e)
+        } catch (e: SecurityException) {
+            Timber.e(e)
+        }
+        showMessage(errorMessage)
+        return false
     }
 
     private fun togglePausePlayback() {
