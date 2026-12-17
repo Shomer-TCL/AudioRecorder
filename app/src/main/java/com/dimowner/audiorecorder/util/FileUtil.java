@@ -378,15 +378,12 @@ public class FileUtil {
 	public static File createFile(File path, String fileName) {
 		if (path != null) {
 			createDir(path);
-			Log.d(LOG_TAG, "createFile path = " + path.getAbsolutePath() + " fileName = " + fileName);
 			File file = new File(path, fileName);
 			//Create file if need.
 			if (!file.exists()) {
 				try {
 					if (file.createNewFile()) {
-						Log.i(LOG_TAG, "The file was successfully created! - " + file.getAbsolutePath());
 					} else {
-						Log.i(LOG_TAG, "The file exist! - " + file.getAbsolutePath());
 					}
 				} catch (IOException e) {
 					Log.e(LOG_TAG, "Failed to create the file.", e);
@@ -537,9 +534,7 @@ public class FileUtil {
 		if (!file.exists()) {
 			return false;
 		}
-		Timber.v("old File: " + file.getAbsolutePath());
 		File renamed = new File(file.getParentFile().getAbsolutePath() + File.separator + newName + AppConstants.EXTENSION_SEPARATOR + extension);
-		Timber.v("new File: " + renamed.getAbsolutePath());
 
 		if (!file.renameTo(renamed)) {
 			if (!file.renameTo(renamed)) {
@@ -553,8 +548,6 @@ public class FileUtil {
 		if (!file.exists()) {
 			return false;
 		}
-		Timber.v("old File: " + file.getAbsolutePath());
-		Timber.v("new File: " + renamed.getAbsolutePath());
 
 		if (!file.renameTo(renamed)) {
 			if (!file.renameTo(renamed)) {
@@ -578,7 +571,7 @@ public class FileUtil {
 		if (deleteRecursivelyDirs(file)) {
 			return true;
 		}
-		Log.e(LOG_TAG, "Failed to delete directory: " + file.getAbsolutePath());
+		Log.e(LOG_TAG, "Failed to delete directory");
 		return false;
 	}
 
@@ -598,7 +591,6 @@ public class FileUtil {
 			if (ok) {
 				ok = file.delete();
 				if (ok) {
-					Log.d(LOG_TAG, "File deleted: " + file.getAbsolutePath());
 				}
 			}
 			return ok;
