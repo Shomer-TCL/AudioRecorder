@@ -738,7 +738,21 @@ class AudioRecordingService : Service() {
                 amps = IntArray(ARApplication.longWaveformSampleCount),
                 description = "",
             )
-            val id = recordsDataSource.insertRecord(record)
+            val id = try {
+                recordsDataSource.insertRecord(record)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Timber.e(e, "Could not register recording before capture")
+                // A failed insert does not tell us whether the database committed it.
+                // Leave the allocated target for the normal recovery path.
+                emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                    applicationContext.getString(R.string.error_failed_to_start_recording)
+                ))
+                resetRecordedRecordPartCounter()
+                stopForegroundService()
+                return null
+            }
             prefs.activeRecordId = -1
             prefs.recordedRecordId = id
             prefs.recordedRecordPartCounter += 1

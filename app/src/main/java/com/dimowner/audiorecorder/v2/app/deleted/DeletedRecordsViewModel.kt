@@ -55,20 +55,23 @@ internal class DeletedRecordsViewModel @Inject constructor(
     val event: SharedFlow<DeletedRecordsScreenEvent?> = _event
 
     private var currentPage = 1
+    private var pageGeneration = 0L
 
     init {
         loadFirstPage()
     }
 
     private fun loadFirstPage() {
+        val generation = ++pageGeneration
         currentPage = 1
         _state.value = _state.value.copy(isShowLoadingProgress = true)
         viewModelScope.launch(ioDispatcher) {
             val records = recordsDataSource.getMovedToRecycleRecords(
-                page = currentPage,
+                page = 1,
                 pageSize = DEFAULT_PAGE_SIZE,
             )
             withContext(mainDispatcher) {
+                if (generation != pageGeneration) return@withContext
                 val context: Context = getApplication<Application>().applicationContext
                 _state.value = DeletedRecordsScreenState(
                     records = records.map { it.toDeletedRecordListItem(context) },
@@ -81,14 +84,17 @@ internal class DeletedRecordsViewModel @Inject constructor(
 
     fun loadNextPage() {
         if (!state.value.hasMoreData || state.value.isShowLoadingProgress) return
+        val generation = pageGeneration
+        val page = currentPage + 1
         _state.value = _state.value.copy(isShowLoadingProgress = true)
         viewModelScope.launch(ioDispatcher) {
-            currentPage++
             val newRecords = recordsDataSource.getMovedToRecycleRecords(
-                page = currentPage,
+                page = page,
                 pageSize = DEFAULT_PAGE_SIZE,
             )
             withContext(mainDispatcher) {
+                if (generation != pageGeneration) return@withContext
+                currentPage = page
                 val context: Context = getApplication<Application>().applicationContext
                 _state.value = _state.value.copy(
                     records = _state.value.records + newRecords.map { it.toDeletedRecordListItem(context) },
@@ -103,6 +109,8 @@ internal class DeletedRecordsViewModel @Inject constructor(
         viewModelScope.launch(ioDispatcher) {
             if (recordsDataSource.clearRecycle()) {
                 withContext(mainDispatcher) {
+                    pageGeneration++
+                    currentPage = 1
                     _state.value = DeletedRecordsScreenState(
                         records = emptyList()
                     )
@@ -128,9 +136,11 @@ internal class DeletedRecordsViewModel @Inject constructor(
         viewModelScope.launch(ioDispatcher) {
             if (recordId != -1L && recordsDataSource.restoreRecordFromRecycle(recordId)) {
                 withContext(mainDispatcher) {
-                    _state.value = DeletedRecordsScreenState(
+                    _state.value = _state.value.copy(
                         records = state.value.records.filter { it.recordId != recordId }
                     )
+                    // A mutation shifts database offsets; restart rather than append an old page.
+                    loadFirstPage()
                     emitEvent(DeletedRecordsScreenEvent.RecordRestoredEvent)
                 }
             } else {
@@ -145,9 +155,11 @@ internal class DeletedRecordsViewModel @Inject constructor(
         viewModelScope.launch(ioDispatcher) {
             if (recordId != -1L && recordsDataSource.deleteRecordAndFileForever(recordId)) {
                 withContext(mainDispatcher) {
-                    _state.value = DeletedRecordsScreenState(
+                    _state.value = _state.value.copy(
                         records = state.value.records.filter { it.recordId != recordId }
                     )
+                    // A mutation shifts database offsets; restart rather than append an old page.
+                    loadFirstPage()
                     emitEvent(DeletedRecordsScreenEvent.RecordDeletedForeverEvent)
                 }
             } else {
