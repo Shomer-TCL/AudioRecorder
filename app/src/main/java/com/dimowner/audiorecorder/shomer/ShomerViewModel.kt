@@ -402,8 +402,16 @@ class ShomerViewModel @Inject constructor(
                     val t = top.text.text
                     if (t.isEmpty()) popOverlay()
                     else {
-                        val n = t.dropLast(1)
-                        replaceTop(top.copy(text = TextFieldValue(n, TextRange(n.length))))
+                        val selection = top.text.selection
+                        val end = selection.max.coerceIn(0, t.length)
+                        val start = selection.min.coerceIn(0, end)
+                        val from = when {
+                            start < end -> start
+                            start > 0 -> t.offsetByCodePoints(start, -1)
+                            else -> return
+                        }
+                        val n = t.removeRange(from, end)
+                        replaceTop(top.copy(text = TextFieldValue(n, TextRange(from))))
                     }
                 }
                 else -> Unit
