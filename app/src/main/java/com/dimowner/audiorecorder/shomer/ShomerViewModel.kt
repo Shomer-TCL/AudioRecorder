@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ResultReceiver
+import android.os.SystemClock
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.text.TextRange
@@ -30,7 +31,6 @@ import com.dimowner.audiorecorder.util.AndroidUtils
 import com.dimowner.audiorecorder.util.FileUtil
 import com.dimowner.audiorecorder.v2.audio.AudioRecordingService
 import com.dimowner.audiorecorder.v2.audio.AudioRecordingServiceEvent
-import com.dimowner.audiorecorder.v2.audio.RecordingServiceState
 import com.dimowner.audiorecorder.v2.data.FileDataSource
 import com.dimowner.audiorecorder.v2.data.PrefsV2
 import com.dimowner.audiorecorder.v2.data.RecordsDataSource
@@ -86,7 +86,9 @@ data class ShomerState(
     val dark: Boolean = true,
     val themeIndex: Int = 0,
     // Record
-    val recState: RecordingServiceState = RecordingServiceState(),
+    val isRecording: Boolean = false,
+    val recordingPaused: Boolean = false,
+    val recordingElapsedMs: Long = 0L,
     val level: Float = 0f,
     val timeLeftSec: Long = -1,
     val formatLine: String = "",
@@ -106,7 +108,6 @@ data class ShomerState(
     val overlays: List<Overlay> = emptyList(),
     val message: String? = null,
 ) {
-    val isRecording: Boolean get() = recState.isRecording()
     val isPlaybackActive: Boolean get() = playingId >= 0
     val topOverlay: Overlay? get() = overlays.lastOrNull()
 }
@@ -122,6 +123,7 @@ sealed class UiRequest {
 private const val HOLD_INTERVAL_MS = 250L
 private const val RESTART_WINDOW_MS = 3000L
 private const val LIST_PAGE_SIZE = 5000
+private const val RECORDING_METER_INTERVAL_MS = 125L
 
 @SuppressWarnings("LargeClass", "TooManyFunctions")
 @HiltViewModel
@@ -153,6 +155,9 @@ class ShomerViewModel @Inject constructor(
     private var trashJob: Job? = null
     private var recordsLoadGeneration = 0L
     private var lastHoldSeek = 0L
+    private var diskPoll: Job? = null
+    private var diskRead: Job? = null
+    private var screenStarted = false
 
     private val recConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -162,8 +167,26 @@ class ShomerViewModel @Inject constructor(
             recJobs.forEach { it.cancel() }
             recJobs.clear()
             recJobs += viewModelScope.launch {
+                var lastMeterUpdate: Long? = null
                 svc.recordingState.collect { st ->
-                    s = s.copy(recState = st, level = levelOf(st.amplitude))
+                    val recording = st.isRecording()
+                    val paused = st.isPaused()
+                    val elapsedMs = if (recording) st.durationMills / 1000L * 1000L else 0L
+                    val previous = s
+                    val transition = previous.isRecording != recording || previous.recordingPaused != paused
+                    val now = SystemClock.elapsedRealtime()
+                    val last = lastMeterUpdate
+                    val updateMeter = transition || last == null || now - last >= RECORDING_METER_INTERVAL_MS
+                    val level = when {
+                        !recording || paused -> 0f
+                        updateMeter -> levelOf(st.amplitude)
+                        else -> previous.level
+                    }
+                    if (updateMeter) lastMeterUpdate = now
+                    if (transition || elapsedMs != previous.recordingElapsedMs || level != previous.level) {
+                        s = previous.copy(isRecording = recording, recordingPaused = paused,
+                            recordingElapsedMs = elapsedMs, level = level)
+                    }
                 }
             }
             recJobs += viewModelScope.launch {
@@ -217,13 +240,6 @@ class ShomerViewModel @Inject constructor(
         }
         app.bindService(Intent(app, AudioRecordingService::class.java), recConnection, Context.BIND_AUTO_CREATE)
         refreshFormat()
-        loadRecords()
-        viewModelScope.launch {
-            while (true) {
-                refreshTimeLeft()
-                delay(5000)
-            }
-        }
     }
 
     private fun firstRunSetup() {
@@ -249,6 +265,7 @@ class ShomerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        onStop()
         playbackRequest = null
         player.removePlayerCallback(playerCallback)
         recJobs.forEach { it.cancel() }
@@ -260,8 +277,24 @@ class ShomerViewModel @Inject constructor(
     }
 
     fun onStart() {
+        if (screenStarted) return
+        screenStarted = true
         loadRecords()
         refreshTimeLeft()
+        diskPoll = viewModelScope.launch {
+            while (true) {
+                delay(5000)
+                if (diskRead?.isActive != true) refreshTimeLeft()
+            }
+        }
+    }
+
+    fun onStop() {
+        screenStarted = false
+        diskPoll?.cancel()
+        diskPoll = null
+        diskRead?.cancel()
+        diskRead = null
     }
 
     // ---------------------------------------------------------------- keys
@@ -484,7 +517,7 @@ class ShomerViewModel @Inject constructor(
 
     private fun togglePauseRecording() {
         val svc = recService ?: return
-        if (s.recState.isPaused()) svc.resumeRecording() else svc.pauseRecording()
+        if (s.recordingPaused) svc.resumeRecording() else svc.pauseRecording()
     }
 
     /** Called by the activity once RECORD_AUDIO is granted. */
@@ -532,7 +565,9 @@ class ShomerViewModel @Inject constructor(
     }
 
     private fun refreshTimeLeft() {
-        viewModelScope.launch {
+        if (!screenStarted) return
+        diskRead?.cancel()
+        diskRead = viewModelScope.launch {
             val space = withContext(io) { files.getAvailableSpace() }
             s = s.copy(timeLeftSec = if (space > 0) space / bytesPerSecond() else -1)
         }
@@ -744,7 +779,7 @@ class ShomerViewModel @Inject constructor(
         val items = mutableListOf<MenuItem>()
         if (s.isRecording) {
             items += MenuItem("Stop and save") { closeOverlays(); stopRecording() }
-            items += MenuItem(if (s.recState.isPaused()) "Resume" else "Pause") { closeOverlays(); togglePauseRecording() }
+            items += MenuItem(if (s.recordingPaused) "Resume" else "Pause") { closeOverlays(); togglePauseRecording() }
         } else {
             items += MenuItem("Start recording") { closeOverlays(); request?.invoke(UiRequest.NeedRecordPermission) }
             items += MenuItem("Recordings", opensSub = true) { closeOverlays(); s = s.copy(tab = Tab.PLAY); loadRecords() }

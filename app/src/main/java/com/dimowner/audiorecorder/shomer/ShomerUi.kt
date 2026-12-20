@@ -46,7 +46,6 @@ import com.dimowner.audiorecorder.dpad.keepRowInView
 import com.dimowner.audiorecorder.dpad.pageStep
 import com.dimowner.audiorecorder.dpad.pageStepPx
 import com.dimowner.audiorecorder.dpad.rowHighlight
-import com.dimowner.audiorecorder.v2.audio.RecordingState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -104,7 +103,7 @@ private fun softRight(st: ShomerState): String = when (st.topOverlay) {
     is Overlay.Rename -> "Cancel"
     is Overlay.Info -> "Back"
     null -> when (st.tab) {
-        Tab.RECORD -> if (st.isRecording) (if (st.recState.isPaused()) "Resume" else "Pause") else ""
+        Tab.RECORD -> if (st.isRecording) (if (st.recordingPaused) "Resume" else "Pause") else ""
         Tab.PLAY -> when {
             st.undoIds.isNotEmpty() -> "Undo"
             st.selectMode -> "Delete (${st.checkedIds.size})"
@@ -146,9 +145,8 @@ private fun SoftKeys(left: String, centre: String, right: String, c: ShomerColor
 
 @Composable
 private fun RecordScreen(st: ShomerState, c: ShomerColors) {
-    val rs = st.recState
     val status = when {
-        rs.recordingState == RecordingState.PAUSED || rs.isPaused() -> "Paused"
+        st.recordingPaused -> "Paused"
         st.isRecording -> "Recording"
         st.lastSaved != null -> "Saved"
         else -> "Ready"
@@ -160,13 +158,13 @@ private fun RecordScreen(st: ShomerState, c: ShomerColors) {
     ) {
         Text(
             status, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-            color = if (st.isRecording && !rs.isPaused()) Color(0xFFFF5252) else c.text,
+            color = if (st.isRecording && !st.recordingPaused) Color(0xFFFF5252) else c.text,
         )
         Text(
-            formatTime(if (st.isRecording) rs.durationMills else 0), fontSize = 40.sp,
+            formatTime(if (st.isRecording) st.recordingElapsedMs else 0), fontSize = 40.sp,
             fontFamily = FontFamily.Monospace, color = c.text,
         )
-        Meter(if (st.isRecording && !rs.isPaused()) st.level else 0f, c)
+        Meter(if (st.isRecording && !st.recordingPaused) st.level else 0f, c)
         if (!st.isRecording && st.lastSaved != null) {
             Text(st.lastSaved, color = c.subText, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

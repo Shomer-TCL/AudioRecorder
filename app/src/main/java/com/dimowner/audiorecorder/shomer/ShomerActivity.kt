@@ -67,6 +67,11 @@ class ShomerActivity : ComponentActivity() {
         vm.onStart()
     }
 
+    override fun onStop() {
+        vm.onStop()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         vm.request = null
         vm.activityContext = null
