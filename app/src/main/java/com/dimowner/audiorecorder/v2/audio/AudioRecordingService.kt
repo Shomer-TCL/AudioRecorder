@@ -261,8 +261,9 @@ class AudioRecordingService : Service() {
     private fun pauseForCall() {
         if (!::audioRecorder.isInitialized) return
         val st = _recordingState.value
-        if (st.isRecording() && !st.isPaused()) {
-            pauseRecording()
+        if (callWatcher?.shouldPause(st.isRecording(), st.isPaused()) == true &&
+            audioRecorder.isRecording && !audioRecorder.isPaused && audioRecorder.pauseRecording()
+        ) {
             emitEvent(AudioRecordingServiceEvent.ShowInfoSnack("Paused for a call"))
         }
     }
@@ -271,30 +272,67 @@ class AudioRecordingService : Service() {
         return binder
     }
 
+    private val recordingStartClaim = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        audioRecorder = audioRecorderDelegate.provideAudioRecorder()
-        subscribeRecorderEvents()
+        // Claim this external session before selecting a recorder or changing projection,
+        // naming and segment state. Rollovers remain internal to the claimed session.
+        if (intent?.action == ACTION_START_RECORDING &&
+            !recordingStartClaim.compareAndSet(false, true)
+        ) {
+            Timber.d("Ignoring duplicate recording start while a session owns the service")
+            return START_STICKY
+        }
+        // Notification pause/stop commands must not replace the recorder chosen for this
+        // session or cancel the event collector while it is saving a stopped recording.
+        if (!::audioRecorder.isInitialized || intent?.action == ACTION_START_RECORDING) {
+            val selected = audioRecorderDelegate.provideAudioRecorder()
+            if (!::audioRecorder.isInitialized || audioRecorder !== selected) {
+                audioRecorder = selected
+                subscribeRecorderEvents()
+            } else if (subscriptionJob?.isActive != true) {
+                subscribeRecorderEvents()
+            }
+        }
         when (intent?.action) {
             ACTION_START_RECORDING -> {
-                // Recording and playback must never overlap, and the stop belongs here rather
-                // than at the call sites: this is the one point every entry into recording goes
-                // through, including the home screen widget, which otherwise records over the
-                // track that is playing.
-                stopPlaybackBeforeRecording()
-                // The projection has to exist before handleStartRecording() picks an input, but
-                // it can only be created once the service is foreground with the mediaProjection
-                // type (enforced from Android 14), hence this ordering.
-                val useSystemAudio = isSystemAudioSelected() && intent.hasProjectionConsent()
-                // Must call startForeground() synchronously before any async work
-                // to satisfy the foreground service contract and avoid ANR.
-                startForegroundWithNotification(withMediaProjection = useSystemAudio)
-                if (useSystemAudio) {
-                    createMediaProjection(intent)
-                    if (mediaProjection == null) {
-                        // The recording falls back to the microphone, so drop the type it no
-                        // longer backs rather than running as a projection service holding none.
-                        startForegroundWithNotification(withMediaProjection = false)
+                try {
+                    // Recording and playback must never overlap, and the stop belongs here rather
+                    // than at the call sites: this is the one point every entry into recording goes
+                    // through, including the home screen widget, which otherwise records over the
+                    // track that is playing.
+                    stopPlaybackBeforeRecording()
+                    // The projection has to exist before handleStartRecording() picks an input, but
+                    // it can only be created once the service is foreground with the mediaProjection
+                    // type (enforced from Android 14), hence this ordering.
+                    val useSystemAudio = isSystemAudioSelected() && intent.hasProjectionConsent()
+                    // Must call startForeground() synchronously before any async work
+                    // to satisfy the foreground service contract and avoid ANR.
+                    startForegroundWithNotification(withMediaProjection = useSystemAudio)
+                    if (useSystemAudio) {
+                        createMediaProjection(intent)
+                        if (mediaProjection == null) {
+                            // The recording falls back to the microphone, so drop the type it no
+                            // longer backs rather than running as a projection service holding none.
+                            startForegroundWithNotification(withMediaProjection = false)
+                        }
                     }
+                } catch (canceled: kotlinx.coroutines.CancellationException) {
+                    throw canceled
+                } catch (failure: RuntimeException) {
+                    Timber.e(failure, "Could not prepare foreground recording")
+                    emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                        applicationContext.getString(R.string.error_on_recording)
+                    ))
+                    try {
+                        stopForegroundService()
+                    } catch (cleanupFailure: RuntimeException) {
+                        Timber.e(cleanupFailure, "Could not fully clean up foreground recording setup")
+                        stopSelf(startId)
+                    } finally {
+                        recordingStartClaim.set(false)
+                    }
+                    return START_NOT_STICKY
                 }
                 serviceScope.launch {
                     val recordName = prefs.settingNamingFormat.getNewRecordName(prefs)
@@ -373,6 +411,8 @@ class AudioRecordingService : Service() {
                         )
                         startNotificationUpdates()
                         updateNotification()
+                        // A call can begin while the recorder is still starting.
+                        pauseForCall()
                     }
                     is RecorderEvent.OnRecordingProgress -> {
                         handleRecordingProgress(event.durationMills, event.amplitude)
@@ -444,7 +484,15 @@ class AudioRecordingService : Service() {
             // recovery before telling the user the recording is lost.
             val recordedRecordId = prefs.recordedRecordId
             prefs.recordedRecordId = -1
-            if (recordedRecordId < 0 || !recoverUnfinalizedRecord(recordedRecordId)) {
+            val recovered = try {
+                recordedRecordId >= 0 && recoverUnfinalizedRecord(recordedRecordId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Could not recover stopped recording")
+                false
+            }
+            if (!recovered) {
                 showRecorderError(exception)
             }
             stopForegroundService()
@@ -503,9 +551,12 @@ class AudioRecordingService : Service() {
                     bitrate = state.bitrate,
                     channels = state.channelCount,
                 )
-                if (availableTimeSeconds < AppConstants.MIN_REMAIN_RECORDING_TIME) {
-                    //There is running out space on the device.
-                    //Stop recording before it completely run out.
+                if (RecordingStorageReserve.shouldStop(
+                        availableTimeSeconds, AppConstants.MIN_REMAIN_RECORDING_TIME
+                    )
+                ) {
+                    // Take the same finalization path as a manual stop to keep
+                    // what has already been captured.
                     audioRecorder.stopRecording()
                 }
             }
@@ -641,7 +692,10 @@ class AudioRecordingService : Service() {
                 bitrate = bitrate,
                 channels = channelCount
             )
-            if (availableTimeSeconds <= AppConstants.MIN_REMAIN_RECORDING_TIME) {
+            if (!RecordingStorageReserve.mayStart(
+                    availableTimeSeconds, AppConstants.MIN_REMAIN_RECORDING_TIME
+                )
+            ) {
                 Timber.e("Not enough space to start recording, available time: $availableTimeSeconds s")
                 // Remove the just-created empty file.
                 fileDataSource.deleteRecordFile(target.pathOrUri)
@@ -655,6 +709,10 @@ class AudioRecordingService : Service() {
                         availableSpaceBytes = availableSpaceBytes,
                     )
                 )
+                emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                    applicationContext.getString(R.string.error_no_available_space)
+                ))
+                stopForegroundService()
                 return null
             }
 
@@ -680,7 +738,21 @@ class AudioRecordingService : Service() {
                 amps = IntArray(ARApplication.longWaveformSampleCount),
                 description = "",
             )
-            val id = recordsDataSource.insertRecord(record)
+            val id = try {
+                recordsDataSource.insertRecord(record)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Timber.e(e, "Could not register recording before capture")
+                // A failed insert does not tell us whether the database committed it.
+                // Leave the allocated target for the normal recovery path.
+                emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                    applicationContext.getString(R.string.error_failed_to_start_recording)
+                ))
+                resetRecordedRecordPartCounter()
+                stopForegroundService()
+                return null
+            }
             prefs.activeRecordId = -1
             prefs.recordedRecordId = id
             prefs.recordedRecordPartCounter += 1
@@ -825,12 +897,15 @@ class AudioRecordingService : Service() {
         // user revoked the capture from the system UI mid-recording.
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
+                // The callback can already be queued when its projection is released.
+                if (mediaProjection !== projection) return
                 Timber.d("MediaProjection stopped by the system or the user")
                 if (audioRecorder.isRecording) audioRecorder.stopRecording()
             }
         }
-        projection.registerCallback(callback, mainHandler)
+        // Keep ownership even if registration fails so the refusal path can stop it.
         mediaProjection = projection
+        projection.registerCallback(callback, mainHandler)
         mediaProjectionCallback = callback
     }
 
@@ -893,13 +968,38 @@ class AudioRecordingService : Service() {
         audioRecorder.stopRecording()
     }
 
-    private suspend fun handleRecordingStopped(isNotMaxDurationHandling: Boolean = true) {
+    private suspend fun handleRecordingStopped(isNotMaxDurationHandling: Boolean = true): Long? {
+        val recordedRecordId = prefs.recordedRecordId
+        if (recordedRecordId < 0) return null
+        // Claim this ID before switching dispatchers; don't clear a later session's ID on IO.
+        prefs.recordedRecordId = -1
+        val savedRecordId = try {
+            finalizeStoppedRecording(recordedRecordId, isNotMaxDurationHandling)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "Could not finalize stopped recording")
+            emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
+                applicationContext.getString(R.string.msg_save_recording_failed)
+            ))
+            null
+        }
+        if (isNotMaxDurationHandling) {
+            resetRecordedRecordPartCounter()
+            stopForegroundService()
+        }
+        return savedRecordId
+    }
+
+    private suspend fun finalizeStoppedRecording(
+        recordedRecordId: Long,
+        isNotMaxDurationHandling: Boolean,
+    ): Long? {
         // - Read recorded file info
         // - Update recorded file duration, size, format, bitrate, sample rate, channel count
         // - Move updated to recycle if requested to delete the record, otherwise set it as active record
-        withContext(ioDispatcher) {
-            val recordedRecordId = prefs.recordedRecordId
-            prefs.recordedRecordId = -1
+        return withContext(ioDispatcher) {
+            var savedRecordId: Long? = null
             if (recordedRecordId >= 0) {
                 val record = recordsDataSource.getRecord(recordedRecordId)
                 if (record != null) {
@@ -932,6 +1032,7 @@ class AudioRecordingService : Service() {
                         recordingState = RecordingState.STOPPED,
                     )
                     if (success) {
+                        savedRecordId = recordedRecordId
                         prefs.activeRecordId = recordedRecordId
                         //Record saved successfully
                         emitEvent(AudioRecordingServiceEvent.ShowInfoSnack(
@@ -960,11 +1061,8 @@ class AudioRecordingService : Service() {
                         applicationContext.getString(R.string.msg_save_recording_failed)
                     ))
                 }
-                if (isNotMaxDurationHandling) {
-                    resetRecordedRecordPartCounter()
-                    stopForegroundService()
-                }
             }
+            savedRecordId
         }
     }
 
@@ -1030,15 +1128,23 @@ class AudioRecordingService : Service() {
         stopNotificationUpdates()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        recordingStartClaim.set(false)
     }
 
     private fun decodeRecord(recordId: Long, path: String, durationMills: Long) {
-        DecodeService.startNotificationV2(
-            applicationContext,
-            recordId,
-            path,
-            durationMills
-        )
+        try {
+            DecodeService.startNotificationV2(
+                applicationContext,
+                recordId,
+                path,
+                durationMills
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            // The recording and its initial waveform are already saved.
+            Timber.e(e, "Could not start waveform decoding after recording was saved")
+        }
     }
 
     private fun startNotificationUpdates() {
@@ -1142,15 +1248,20 @@ class AudioRecordingService : Service() {
     }
 
     private suspend fun handleMaxDurationReachedInternal() {
-        // Save the current recording first
-        handleRecordingStopped(isNotMaxDurationHandling = false)
-
-        val partCounter = prefs.recordedRecordPartCounter
-        val activeRecord = withContext(ioDispatcher) {
-            recordsDataSource.getActiveRecord()
+        // Address this saved segment by ID; the global active record may be an unrelated file.
+        val savedRecordId = handleRecordingStopped(isNotMaxDurationHandling = false)
+        if (savedRecordId == null) {
+            resetRecordedRecordPartCounter()
+            stopForegroundService()
+            return
         }
 
-        activeRecord?.let {
+        val partCounter = prefs.recordedRecordPartCounter
+        val savedRecord = withContext(ioDispatcher) {
+            recordsDataSource.getRecord(savedRecordId)
+        }
+
+        savedRecord?.let {
             val baseName = prefs.recordedRecordBaseName
             if (baseName != null) {
                 // Rename saved record to record name and part 1 at the end.
@@ -1184,9 +1295,9 @@ class AudioRecordingService : Service() {
                 handleStartRecording(prefs.settingNamingFormat.getNewRecordName(prefs))
             }
         } ?: run {
-            // Failed to get active record after max duration was reached.
+            // Failed to get saved segment after max duration was reached.
             // The current part was already saved; we can't start the next part, so stop the service.
-            Timber.e("AudioRecordingService: failed to get active record after max duration reached")
+            Timber.e("AudioRecordingService: failed to get saved segment after max duration reached")
             emitEvent(AudioRecordingServiceEvent.ShowErrorSnack(
                 applicationContext.getString(R.string.error_on_recording)
             ))

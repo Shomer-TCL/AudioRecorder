@@ -74,7 +74,6 @@ internal fun LostRecordsScreen(
         when (event) {
             is LostRecordsScreenEvent.RecordInformationEvent -> {
                 val json = Uri.encode(Gson().toJson(event.recordInfo))
-                Timber.v("ON EVENT: RecordInfo json = $json")
                 showRecordInfoScreen(json)
             }
             else -> {

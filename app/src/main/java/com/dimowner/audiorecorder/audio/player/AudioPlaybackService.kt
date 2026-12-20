@@ -28,6 +28,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ResultReceiver
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.dimowner.audiorecorder.AppConstants
 import com.dimowner.audiorecorder.R
@@ -53,13 +55,23 @@ class AudioPlaybackService : Service() {
         const val EXTRA_FILE_PATH = "extra_file_path"
         const val EXTRA_FILE_NAME = "extra_file_name"
         const val EXTRA_DURATION = "extra_duration"
+        private const val EXTRA_REFUSAL_RECEIVER = "extra_playback_refusal_receiver"
+        const val RESULT_PLAYBACK_REFUSED = 1
 
         fun startServiceForeground(context: Context, name: String, path: String, durationMills: Long) {
+            startServiceForeground(context, name, path, durationMills, null)
+        }
+
+        fun startServiceForeground(
+            context: Context, name: String, path: String, durationMills: Long,
+            refusalReceiver: ResultReceiver?,
+        ) {
             val intent = Intent(context, AudioPlaybackService::class.java)
             intent.setAction(ACTION_START_PLAYBACK)
             intent.putExtra(EXTRA_FILE_PATH, path)
             intent.putExtra(EXTRA_FILE_NAME, name)
             intent.putExtra(EXTRA_DURATION, durationMills)
+            if (refusalReceiver != null) intent.putExtra(EXTRA_REFUSAL_RECEIVER, refusalReceiver)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -75,6 +87,8 @@ class AudioPlaybackService : Service() {
 
     private val notificationHandler = Handler(Looper.getMainLooper())
     private var notificationManager: NotificationManager? = null
+    private var playerCallback: PlayerContractNew.PlayerCallback? = null
+    private var ownsPlayback = false
 
     private val _playbackState = MutableStateFlow(PlaybackState())
 
@@ -99,7 +113,7 @@ class AudioPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START_PLAYBACK -> handleStartServiceAction(intent)
+            ACTION_START_PLAYBACK -> handleStartServiceAction(intent, startId)
             ACTION_PAUSE_RESUME_PLAYBACK -> handlePlayPauseAction()
             ACTION_STOP_PLAYBACK -> handleStopAction()
         }
@@ -109,7 +123,8 @@ class AudioPlaybackService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         Timber.d("AudioPlaybackService onTaskRemoved: stopping playback")
-        if (audioPlayer.isPlaying() || audioPlayer.isPaused()) {
+        if (ownsPlayback) {
+            ownsPlayback = false
             audioPlayer.stop()
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -118,8 +133,12 @@ class AudioPlaybackService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        val callback = playerCallback
+        playerCallback = null
+        callback?.let { audioPlayer.removePlayerCallback(it) }
         stopNotificationUpdates()
-        if (audioPlayer.isPlaying() || audioPlayer.isPaused()) {
+        if (ownsPlayback) {
+            ownsPlayback = false
             audioPlayer.stop()
         }
         notificationManager = null
@@ -146,8 +165,9 @@ class AudioPlaybackService : Service() {
     }
 
     private fun setupPlayerCallbacks() {
-        audioPlayer.addPlayerCallback(object : PlayerContractNew.PlayerCallback {
+        val callback = object : PlayerContractNew.PlayerCallback {
             override fun onStartPlay() {
+                if (playerCallback !== this || !ownsPlayback) return
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = true,
                     isPaused = false
@@ -157,12 +177,14 @@ class AudioPlaybackService : Service() {
             }
 
             override fun onPlayProgress(mills: Long) {
+                if (playerCallback !== this || !ownsPlayback) return
                 _playbackState.value = _playbackState.value.copy(
                     currentPositionMills = mills
                 )
             }
 
             override fun onPausePlay() {
+                if (playerCallback !== this || !ownsPlayback) return
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = false,
                     isPaused = true
@@ -171,12 +193,15 @@ class AudioPlaybackService : Service() {
             }
 
             override fun onSeek(mills: Long) {
+                if (playerCallback !== this || !ownsPlayback) return
                 _playbackState.value = _playbackState.value.copy(
                     currentPositionMills = mills
                 )
             }
 
             override fun onStopPlay() {
+                if (playerCallback !== this || !ownsPlayback) return
+                ownsPlayback = false
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = false,
                     isPaused = false,
@@ -190,6 +215,8 @@ class AudioPlaybackService : Service() {
             }
 
             override fun onError(throwable: AppException) {
+                if (playerCallback !== this || !ownsPlayback) return
+                ownsPlayback = false
                 Timber.e(throwable)
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = false,
@@ -200,42 +227,63 @@ class AudioPlaybackService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
-        })
+        }
+        playerCallback = callback
+        audioPlayer.addPlayerCallback(callback)
     }
 
     fun play(filePath: String, fileName: String, duration: Long) {
+        play(filePath, fileName, duration, null)
+    }
+
+    private fun play(
+        filePath: String, fileName: String, duration: Long, startId: Int?,
+        refusalReceiver: ResultReceiver? = null,
+    ) {
+        val proposed = PlaybackState(trackName = fileName, duration = duration)
+        if (!ownsPlayback) {
+            try {
+                startForegroundWithNotification(proposed)
+            } catch (canceled: kotlinx.coroutines.CancellationException) {
+                throw canceled
+            } catch (failure: RuntimeException) {
+                Timber.e(failure, "Could not promote playback")
+                if (refusalReceiver == null) {
+                    Toast.makeText(applicationContext, R.string.error_failed_to_init_player, Toast.LENGTH_SHORT).show()
+                } else {
+                    refusalReceiver.send(RESULT_PLAYBACK_REFUSED, null)
+                }
+                if (startId == null) stopSelf() else stopSelf(startId)
+                return
+            }
+        }
+        ownsPlayback = true
         currentFilePath = filePath
         currentFileName = fileName
         currentDuration = duration
-
-        _playbackState.value = _playbackState.value.copy(
-            trackName = fileName,
-            duration = duration,
-            error = null
-        )
-
+        _playbackState.value = proposed
+        // A synchronous player error can stop the service. Never promote after this call.
         audioPlayer.play(filePath)
-        startForegroundWithNotification()
     }
 
     fun pause() {
-        if (audioPlayer.isPlaying()) {
+        if (ownsPlayback && audioPlayer.isPlaying()) {
             audioPlayer.pause()
         }
     }
 
     fun resume() {
-        if (audioPlayer.isPaused()) {
+        if (ownsPlayback && audioPlayer.isPaused()) {
             audioPlayer.unpause()
         }
     }
 
     fun stop() {
-        audioPlayer.stop()
+        if (ownsPlayback) audioPlayer.stop()
     }
 
     fun seek(mills: Long) {
-        audioPlayer.seek(mills)
+        if (ownsPlayback) audioPlayer.seek(mills)
     }
 
     fun isPlaying(): Boolean = audioPlayer.isPlaying()
@@ -246,13 +294,15 @@ class AudioPlaybackService : Service() {
 
     fun isPaused(): Boolean = audioPlayer.isPaused()
 
-    private fun handleStartServiceAction(intent: Intent) {
+    private fun handleStartServiceAction(intent: Intent, startId: Int) {
         val filePath = intent.getStringExtra(EXTRA_FILE_PATH)
         val fileName = intent.getStringExtra(EXTRA_FILE_NAME) ?: getString(R.string.app_name)
         val duration = intent.getLongExtra(EXTRA_DURATION, 0L)
 
         if (filePath != null) {
-            play(filePath, fileName, duration)
+            @Suppress("DEPRECATION")
+            val refusalReceiver = intent.getParcelableExtra<ResultReceiver>(EXTRA_REFUSAL_RECEIVER)
+            play(filePath, fileName, duration, startId, refusalReceiver)
         }
     }
 
@@ -283,8 +333,7 @@ class AudioPlaybackService : Service() {
         notificationHandler.removeCallbacksAndMessages(null)
     }
 
-    private fun startForegroundWithNotification() {
-        val state = _playbackState.value
+    private fun startForegroundWithNotification(state: PlaybackState) {
         val notification = buildNotification(
             trackName = state.trackName ?: getString(R.string.app_name),
             currentPosition = state.currentPositionMills,

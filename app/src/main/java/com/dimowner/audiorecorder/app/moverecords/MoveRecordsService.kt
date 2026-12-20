@@ -29,6 +29,7 @@ import com.dimowner.audiorecorder.app.main.MainActivity
 import com.dimowner.audiorecorder.data.FileRepository
 import com.dimowner.audiorecorder.data.Prefs
 import com.dimowner.audiorecorder.data.database.LocalRepository
+import com.dimowner.audiorecorder.exception.CantCreateFileException
 import com.dimowner.audiorecorder.util.OnCopyListener
 import com.dimowner.audiorecorder.util.copyFileToDir
 import timber.log.Timber
@@ -120,6 +121,20 @@ class MoveRecordsService : Service() {
 		var failed = 0
 		val totalCount = list.size
 		val oneRecordProgress = (100F / totalCount)
+		fun recordFailure(message: String?) {
+			failed++
+			copiedPercent += oneRecordProgress.toInt()
+			if (copied + failed == totalCount) {
+				val result = if (message == null && totalCount == 1) {
+					applicationContext.resources.getQuantityString(R.plurals.move_records_failed_count, 1, 1)
+				} else {
+					getResultMessage(message.orEmpty(), copied, failed, totalCount)
+				}
+				Toast.makeText(applicationContext, result, Toast.LENGTH_LONG).show()
+				moveListener?.onFinishMove()
+				stopService()
+			}
+		}
 		if (list.isEmpty()) {
 			stopService()
 		} else {
@@ -129,7 +144,16 @@ class MoveRecordsService : Service() {
 				loadingTasks.postRunnable {
 					val record = localRepository.getRecord(recId)
 					if (record != null) {
-						val destinationFile: File = fileRepository.provideRecordFile(record.nameWithExtension)
+						val destinationFile: File = try {
+							fileRepository.provideRecordFile(record.nameWithExtension)
+						} catch (e: CantCreateFileException) {
+							Timber.e(e, "Could not allocate move destination")
+							val name = record.name
+							copyTasks.postRunnable {
+								if (!isCancelMove) recordFailure(name)
+							}
+							return@postRunnable
+						}
 						updateNotificationText(record.name)
 						val sourceFilePath = record.path
 						record.path = destinationFile.absolutePath
@@ -160,10 +184,20 @@ class MoveRecordsService : Service() {
 								}
 
 								override fun onCopyFinish(message: String) {
+									val persisted = try {
+										localRepository.updateRecord(record)
+									} catch (e: Exception) {
+										Timber.e(e, "Could not save moved recording location")
+										false
+									}
+									if (!persisted) {
+										// Keep the original and the destination copy recoverable.
+										onError(record.name)
+										return
+									}
 									moveListener?.onRecordMoved()
 									copied++
 									copiedPercent += oneRecordProgress.toInt()
-									localRepository.updateRecord(record)
 									fileRepository.deleteRecordFile(sourceFilePath)
 									if (copied + failed == list.size) {
 										val text = getResultMessage(message, copied, failed, list.size)
@@ -177,16 +211,14 @@ class MoveRecordsService : Service() {
 								}
 
 								override fun onError(message: String) {
-									failed++
-									copiedPercent += oneRecordProgress.toInt()
-									if (copied + failed == list.size) {
-										val text = getResultMessage(message, copied, failed, list.size)
-										Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
-										moveListener?.onFinishMove()
-										stopService()
-									}
+									recordFailure(message)
 								}
 							})
+					} else {
+						// Count retired IDs on the same queue as copy callbacks.
+						copyTasks.postRunnable {
+							if (!isCancelMove) recordFailure(null)
+						}
 					}
 				}
 			}
@@ -195,7 +227,10 @@ class MoveRecordsService : Service() {
 
 	private fun getResultMessage(name: String, copied: Int, failed: Int, size: Int): String {
 		return if (size == 1) {
-			applicationContext.resources.getString(R.string.move_record_success, name)
+			applicationContext.resources.getString(
+				if (copied == 1) R.string.move_record_success else R.string.move_record_failed,
+				name,
+			)
 		} else if (copied == size) {
 			applicationContext.resources.getQuantityString(R.plurals.move_records_success_count, copied, copied)
 		} else if (failed == size) {

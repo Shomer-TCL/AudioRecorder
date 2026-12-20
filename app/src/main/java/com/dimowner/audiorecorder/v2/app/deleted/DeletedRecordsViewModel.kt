@@ -34,11 +34,13 @@ import com.dimowner.audiorecorder.v2.di.qualifiers.MainDispatcher
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import timber.log.Timber
 
 @HiltViewModel
 internal class DeletedRecordsViewModel @Inject constructor(
@@ -55,20 +57,35 @@ internal class DeletedRecordsViewModel @Inject constructor(
     val event: SharedFlow<DeletedRecordsScreenEvent?> = _event
 
     private var currentPage = 1
+    private var pageGeneration = 0L
 
     init {
         loadFirstPage()
     }
 
+    private suspend fun readTrashPage(page: Int, generation: Long): List<Record>? =
+        try {
+            recordsDataSource.getMovedToRecycleRecords(page, DEFAULT_PAGE_SIZE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            Timber.e(e, "Could not load trash page")
+            withContext(mainDispatcher) {
+                if (generation == pageGeneration) {
+                    _state.value = _state.value.copy(isShowLoadingProgress = false, failedPage = page)
+                }
+            }
+            null
+        }
+
     private fun loadFirstPage() {
+        val generation = ++pageGeneration
         currentPage = 1
         _state.value = _state.value.copy(isShowLoadingProgress = true)
         viewModelScope.launch(ioDispatcher) {
-            val records = recordsDataSource.getMovedToRecycleRecords(
-                page = currentPage,
-                pageSize = DEFAULT_PAGE_SIZE,
-            )
+            val records = readTrashPage(1, generation) ?: return@launch
             withContext(mainDispatcher) {
+                if (generation != pageGeneration) return@withContext
                 val context: Context = getApplication<Application>().applicationContext
                 _state.value = DeletedRecordsScreenState(
                     records = records.map { it.toDeletedRecordListItem(context) },
@@ -79,21 +96,23 @@ internal class DeletedRecordsViewModel @Inject constructor(
         }
     }
 
-    fun loadNextPage() {
+    fun loadNextPage(retry: Boolean = false) {
         if (!state.value.hasMoreData || state.value.isShowLoadingProgress) return
+        if (state.value.failedPage != null && !retry) return
+        val generation = pageGeneration
+        val page = currentPage + 1
         _state.value = _state.value.copy(isShowLoadingProgress = true)
         viewModelScope.launch(ioDispatcher) {
-            currentPage++
-            val newRecords = recordsDataSource.getMovedToRecycleRecords(
-                page = currentPage,
-                pageSize = DEFAULT_PAGE_SIZE,
-            )
+            val newRecords = readTrashPage(page, generation) ?: return@launch
             withContext(mainDispatcher) {
+                if (generation != pageGeneration) return@withContext
+                currentPage = page
                 val context: Context = getApplication<Application>().applicationContext
                 _state.value = _state.value.copy(
                     records = _state.value.records + newRecords.map { it.toDeletedRecordListItem(context) },
                     hasMoreData = newRecords.size >= DEFAULT_PAGE_SIZE,
                     isShowLoadingProgress = false,
+                    failedPage = null,
                 )
             }
         }
@@ -103,6 +122,8 @@ internal class DeletedRecordsViewModel @Inject constructor(
         viewModelScope.launch(ioDispatcher) {
             if (recordsDataSource.clearRecycle()) {
                 withContext(mainDispatcher) {
+                    pageGeneration++
+                    currentPage = 1
                     _state.value = DeletedRecordsScreenState(
                         records = emptyList()
                     )
@@ -128,9 +149,11 @@ internal class DeletedRecordsViewModel @Inject constructor(
         viewModelScope.launch(ioDispatcher) {
             if (recordId != -1L && recordsDataSource.restoreRecordFromRecycle(recordId)) {
                 withContext(mainDispatcher) {
-                    _state.value = DeletedRecordsScreenState(
+                    _state.value = _state.value.copy(
                         records = state.value.records.filter { it.recordId != recordId }
                     )
+                    // A mutation shifts database offsets; restart rather than append an old page.
+                    loadFirstPage()
                     emitEvent(DeletedRecordsScreenEvent.RecordRestoredEvent)
                 }
             } else {
@@ -145,9 +168,11 @@ internal class DeletedRecordsViewModel @Inject constructor(
         viewModelScope.launch(ioDispatcher) {
             if (recordId != -1L && recordsDataSource.deleteRecordAndFileForever(recordId)) {
                 withContext(mainDispatcher) {
-                    _state.value = DeletedRecordsScreenState(
+                    _state.value = _state.value.copy(
                         records = state.value.records.filter { it.recordId != recordId }
                     )
+                    // A mutation shifts database offsets; restart rather than append an old page.
+                    loadFirstPage()
                     emitEvent(DeletedRecordsScreenEvent.RecordDeletedForeverEvent)
                 }
             } else {
@@ -165,6 +190,13 @@ internal class DeletedRecordsViewModel @Inject constructor(
             is DeletedRecordsScreenAction.DeleteForeverRecord -> deleteForeverRecord(action.recordId)
             DeletedRecordsScreenAction.DeleteAllRecordsFromRecycle -> deleteAllRecordsFromRecycle()
             DeletedRecordsScreenAction.LoadNextPage -> loadNextPage()
+            DeletedRecordsScreenAction.RetryPage -> if (!state.value.isShowLoadingProgress) {
+                when (state.value.failedPage) {
+                    null -> Unit
+                    1 -> loadFirstPage()
+                    else -> loadNextPage(retry = true)
+                }
+            }
         }
     }
 
@@ -179,6 +211,7 @@ internal data class DeletedRecordsScreenState(
     val records: List<DeletedRecordListItem> = emptyList(),
     val hasMoreData: Boolean = false,
     val isShowLoadingProgress: Boolean = false,
+    val failedPage: Int? = null,
 )
 
 internal data class DeletedRecordListItem(
@@ -204,6 +237,7 @@ internal sealed class DeletedRecordsScreenAction {
     data class DeleteForeverRecord(val recordId: Long) : DeletedRecordsScreenAction()
     data object DeleteAllRecordsFromRecycle : DeletedRecordsScreenAction()
     data object LoadNextPage : DeletedRecordsScreenAction()
+    data object RetryPage : DeletedRecordsScreenAction()
 }
 
 internal fun Record.toDeletedRecordListItem(context: Context): DeletedRecordListItem {

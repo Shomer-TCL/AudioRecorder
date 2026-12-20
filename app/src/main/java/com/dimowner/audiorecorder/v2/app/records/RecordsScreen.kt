@@ -134,7 +134,6 @@ internal fun RecordsScreen(
         when (event) {
             is RecordsScreenEvent.RecordInformationEvent -> {
                 val json = Uri.encode(Gson().toJson(event.recordInfo))
-                Timber.v("ON EVENT: ShareRecord json = $json")
                 showRecordInfoScreen(json)
             }
             is RecordsScreenEvent.RecordMovedToRecycleSnack -> {

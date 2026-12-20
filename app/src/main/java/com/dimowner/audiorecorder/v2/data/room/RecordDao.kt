@@ -44,6 +44,9 @@ interface RecordDao {
     @Update
     fun updateRecord(record: RecordEntity): Int // Returns the number of updated rows
 
+    @Query("UPDATE records SET description = :description WHERE id = :recordId AND path = :expectedPath")
+    fun updateDescription(recordId: Long, expectedPath: String, description: String): Int
+
     @Update
     fun updateRecords(records: List<RecordEntity>): Int // Returns the total number of updated rows
 

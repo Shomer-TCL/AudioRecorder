@@ -230,12 +230,12 @@ class RecordsDataSourceImpl @Inject internal constructor(
             val record = getRecord(recordId)
             if (record != null) {
                 val truncated = description.take(RECORD_DESCRIPTION_MAX_LENGTH)
-                val updated = updateRecord(record.copy(description = truncated))
+                val updated = recordDao.updateDescription(recordId, record.path, truncated) == 1
                 if (updated) {
                     if (record.path.isContentUri()) {
                         //Comment tags are not written for records in a public directory:
                         // the tag library requires direct file access.
-                        Timber.d("Skip writing comment tag for SAF record: %s", record.path)
+                        Timber.d("Skip writing comment tag for SAF recording")
                     } else if (writeToFile) {
                         File(record.path).writeCommentTag(truncated)
                     } else {

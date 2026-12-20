@@ -45,8 +45,6 @@ const val MAX_NAME_FORMAT_TEXT_LENGTH = 30
  */
 const val MAX_NAME_FORMAT_LENGTH = 100
 
-private const val PREVIEW_EXTENSION = ".m4a"
-
 @HiltViewModel
 internal class NameFormatConstructorViewModel @Inject constructor(
     private val prefs: PrefsV2,
@@ -129,7 +127,7 @@ internal class NameFormatConstructorViewModel @Inject constructor(
         val name = FileUtil.removeUnallowedSignsFromName(
             formatRecordName(counter = prefs.recordCounter)
         )
-        return if (name.isBlank()) "" else name + PREVIEW_EXTENSION
+        return if (name.isBlank()) "" else "$name.${prefs.settingRecordingFormat.value}"
     }
 
     /**

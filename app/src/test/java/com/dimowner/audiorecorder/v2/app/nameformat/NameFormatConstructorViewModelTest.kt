@@ -20,6 +20,8 @@ import com.dimowner.audiorecorder.util.TestARApplication
 import com.dimowner.audiorecorder.v2.data.PrefsV2
 import com.dimowner.audiorecorder.v2.data.model.NameFormatToken
 import com.dimowner.audiorecorder.v2.data.model.NameFormatTokenType
+import com.dimowner.audiorecorder.v2.data.model.RecordingFormat
+import io.mockk.every
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -37,6 +39,7 @@ class NameFormatConstructorViewModelTest {
     @Before
     fun setup() {
         prefs = mockk(relaxed = true)
+        every { prefs.settingRecordingFormat } returns RecordingFormat.M4a
     }
 
     private fun viewModelWithTokens(vararg types: NameFormatTokenType): NameFormatConstructorViewModel {
@@ -48,6 +51,16 @@ class NameFormatConstructorViewModelTest {
     }
 
     private fun NameFormatConstructorViewModel.tokenTypes() = state.value.tokens.map { it.type }
+
+    @Test
+    fun `preview uses the configured recording extension`() {
+        for (format in RecordingFormat.entries) {
+            every { prefs.settingRecordingFormat } returns format
+            val model = NameFormatConstructorViewModel(prefs)
+            model.onAction(NameFormatConstructorAction.AddToken(NameFormatToken(NameFormatTokenType.Text, "Memo")))
+            assertEquals("Memo.${format.value}", model.state.value.preview)
+        }
+    }
 
     @Test
     fun `moving a token forward reorders it into the target slot`() {

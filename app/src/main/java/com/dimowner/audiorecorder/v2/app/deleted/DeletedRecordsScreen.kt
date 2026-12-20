@@ -45,6 +45,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -101,7 +102,7 @@ internal fun DeletedRecordsScreen(
     }
 
     LaunchedEffect(shouldLoadMore.value) {
-        if (shouldLoadMore.value && uiState.hasMoreData) {
+        if (shouldLoadMore.value && uiState.hasMoreData && uiState.failedPage == null) {
             onAction(DeletedRecordsScreenAction.LoadNextPage)
         }
     }
@@ -173,6 +174,10 @@ internal fun DeletedRecordsScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator()
+                }
+            } else if (uiState.failedPage != null && uiState.records.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    TrashPageRetry { onAction(DeletedRecordsScreenAction.RetryPage) }
                 }
             } else if (!uiState.isShowLoadingProgress && uiState.records.isEmpty()) {
                 // Empty state
@@ -257,6 +262,11 @@ internal fun DeletedRecordsScreen(
                                 },
                             )
                         }
+                        if (!uiState.isShowLoadingProgress && uiState.failedPage != null) {
+                            item(key = "load_failure") {
+                                TrashPageRetry { onAction(DeletedRecordsScreenAction.RetryPage) }
+                            }
+                        }
                         if (uiState.isShowLoadingProgress) {
                             item(key = "loading_indicator") {
                                 Column(
@@ -287,6 +297,14 @@ internal fun DeletedRecordsScreen(
                 negativeButton = stringResource(id = R.string.btn_no)
             )
         }
+    }
+}
+
+@Composable
+private fun TrashPageRetry(onRetry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(stringResource(R.string.trash_page_load_failed))
+        TextButton(onClick = onRetry) { Text(stringResource(R.string.trash_page_retry)) }
     }
 }
 

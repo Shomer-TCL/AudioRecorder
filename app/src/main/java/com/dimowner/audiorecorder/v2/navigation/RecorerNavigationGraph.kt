@@ -151,7 +151,9 @@ fun RecorderNavigationGraph(
         ) { backStackEntry ->
             val lostRecordsViewModel: LostRecordsViewModel = hiltViewModel()
             val idsString = backStackEntry.arguments?.getString(Routes.LOST_RECORD_IDS) ?: ""
-            lostRecordsViewModel.loadRecordsByIds(idsString)
+            LaunchedEffect(idsString) {
+                lostRecordsViewModel.loadRecordsByIds(idsString)
+            }
             LostRecordsScreen(
                 onPopBackStack = {
                     navController.popBackStackFrom(backStackEntry)
