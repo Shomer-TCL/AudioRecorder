@@ -24,11 +24,22 @@ Play tab
 
 Package: `com.shomer.recorder`.
 
+## ROM prerequisites
+
+Shomer Recorder (`com.shomer.recorder`) is a regular app on Android 8.0 or later.
+It does not need a platform certificate, `privapp-permissions` XML, device-owner
+role, or ROM service. The launcher is
+`com.dimowner.audiorecorder.shomer.ShomerActivity`. Allow the normal microphone
+permission for recording and notifications where Android requires them. Keep the
+standard Android microphone/audio and foreground-service support available;
+a compatible document picker is needed only for selecting another save folder.
+System audio capture requires Android's separate screen/audio capture consent
+and compatible source apps. Check the phone's stock call behavior separately.
+
 ## Building Shomer Recorder
 
-Use a JDK supported by the Gradle wrapper and Android Gradle plugin.
-[`app/build.gradle.kts`](app/build.gradle.kts) sets Java 17 as the source
-target and Android SDK 37 as the compile SDK.
+Use JDK 17 with the checked-in Gradle 9.8.0 wrapper, Android Gradle Plugin
+9.4.0 and Android SDK 37.
 
 ```sh
 ./gradlew :app:assembleReleaseConfigRelease
@@ -65,6 +76,16 @@ Permanent deletion and **Empty trash** are different actions and cannot be
 undone.
 
 ## Tests
+
+[Recorder emulator E2E](https://github.com/Shomer-TCL/AudioRecorder/actions/workflows/android-e2e.yml)
+runs manually or when its workflow file changes on master. It checks host test
+results even if Gradle ignores a failing test, installs the debug and test APKs,
+runs Room and selected AAC timeline/recovery tests, and exercises keypad
+record/save/play. The emulator passes silence instead of host microphone input
+([Android Emulator documentation](https://developer.android.com/studio/releases/emulator)).
+No personal audio, production key, release build, or publication is involved.
+Bitrate measurements and physical microphone, telephony, and codec compatibility
+still need appropriate separate testing.
 
 Run focused host-side and legacy engine tests locally:
 
