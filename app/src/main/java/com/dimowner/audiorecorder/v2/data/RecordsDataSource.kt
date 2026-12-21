@@ -47,6 +47,17 @@ interface RecordsDataSource {
     ): List<Record>
 
     /**
+     * Like [getRecords] with no filter or search, but every record's waveform ([Record.amps])
+     * is left empty, so lists that never draw it don't load and parse it for every row.
+     * Never write these records back to the database.
+     */
+    suspend fun getRecordsWithoutWaveform(
+        page: Int,
+        pageSize: Int,
+        sortOrder: SortOrder = SortOrder.DateDesc,
+    ): List<Record> = getRecords(page, pageSize, sortOrder)
+
+    /**
      * Returns the distinct filter values (formats, sample rates, channel counts, bitrates)
      * available among the records currently in the list (excluding the recycle bin).
      */

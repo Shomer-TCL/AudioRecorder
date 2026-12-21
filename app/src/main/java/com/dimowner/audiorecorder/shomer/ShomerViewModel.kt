@@ -164,6 +164,8 @@ class ShomerViewModel @Inject constructor(
             val svc = (service as? AudioRecordingService.ServiceBinder)?.getService() ?: return
             recService = svc
             recBound = true
+            // Shomer draws no waveform: skip the per-tick waveform array copy in the service.
+            svc.liveWaveformEnabled = false
             recJobs.forEach { it.cancel() }
             recJobs.clear()
             recJobs += viewModelScope.launch {
@@ -845,7 +847,7 @@ class ShomerViewModel @Inject constructor(
         val sortOrder = prefs.recordsSortOrder
         viewModelScope.launch {
             val list = withContext(io) {
-                try { records.getRecords(1, LIST_PAGE_SIZE, sortOrder) }
+                try { records.getRecordsWithoutWaveform(1, LIST_PAGE_SIZE, sortOrder) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { Timber.e(e); null }
             }
