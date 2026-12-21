@@ -290,6 +290,7 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun subscribeRecordingServiceState(service: AudioRecordingService) {
+        service.liveWaveformEnabled = true
         recordingStateJob?.cancel()
         recordingStateJob = viewModelScope.launch {
             val context: Context = getApplication<Application>().applicationContext

@@ -187,6 +187,13 @@ class AudioRecordingService : Service() {
      */
     private val recordingAmplitudes = LinkedList<Int>()
 
+    /**
+     * Whether a bound UI draws the live waveform. The key-only Shomer screen turns this off so
+     * the sliding window is not copied into a new array on every progress tick.
+     */
+    @Volatile
+    var liveWaveformEnabled: Boolean = true
+
     /** Total number of amplitude samples received during the current recording session. */
     private var totalRecordingSampleCount: Int = 0
 
@@ -588,7 +595,11 @@ class AudioRecordingService : Service() {
 //        // persisted waveform stays in the 0–32767 range expected by WaveformStaticWidget.
 //        repeat(samplesToAdd) { recordingFullDataBuffer.add(amplitude) }
 
-        val amps = recordingAmplitudes.toIntArray()
+        val amps = if (liveWaveformEnabled) {
+            recordingAmplitudes.toIntArray()
+        } else {
+            _recordingState.value.amplitudes
+        }
         val waveformDataOffset =
             (totalRecordingSampleCount - amps.size).coerceAtLeast(0)
         val widthScale =
