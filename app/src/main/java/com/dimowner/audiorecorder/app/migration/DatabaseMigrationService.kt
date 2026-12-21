@@ -37,7 +37,7 @@ import com.dimowner.audiorecorder.AppConstants
 import com.dimowner.audiorecorder.BackgroundQueue
 import com.dimowner.audiorecorder.ColorMap
 import com.dimowner.audiorecorder.R
-import com.dimowner.audiorecorder.app.main.MainActivity
+import com.dimowner.audiorecorder.shomer.ShomerActivity
 import com.dimowner.audiorecorder.data.Prefs
 import com.dimowner.audiorecorder.data.database.LocalRepository
 import com.dimowner.audiorecorder.util.isUsingNightModeResources
@@ -263,7 +263,7 @@ class DatabaseMigrationService : Service() {
         }
 
         // Create notification default intent
-        val intent = Intent(applicationContext, MainActivity::class.java)
+        val intent = Intent(applicationContext, ShomerActivity::class.java)
         intent.flags = Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP
         val pendingIntent = PendingIntent.getActivity(
             applicationContext, 0, intent, AppConstants.PENDING_INTENT_FLAGS

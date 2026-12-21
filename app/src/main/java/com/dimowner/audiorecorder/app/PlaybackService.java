@@ -38,7 +38,7 @@ import com.dimowner.audiorecorder.ARApplication;
 import com.dimowner.audiorecorder.AppConstants;
 import com.dimowner.audiorecorder.ColorMap;
 import com.dimowner.audiorecorder.R;
-import com.dimowner.audiorecorder.app.main.MainActivity;
+import com.dimowner.audiorecorder.shomer.ShomerActivity;
 import com.dimowner.audiorecorder.audio.player.PlayerContractNew;
 import com.dimowner.audiorecorder.exception.AppException;
 import com.dimowner.audiorecorder.util.ExtensionsKt;
@@ -220,7 +220,7 @@ public class PlaybackService extends Service {
 		}
 
 		// Create notification default intent.
-		Intent intent = new Intent(getApplicationContext(), MainActivity.class);
+		Intent intent = new Intent(getApplicationContext(), ShomerActivity.class);
 		intent.setFlags(Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP);
 		contentPendingIntent = PendingIntent.getActivity(getApplicationContext(), 0, intent, AppConstants.PENDING_INTENT_FLAGS);
 		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
