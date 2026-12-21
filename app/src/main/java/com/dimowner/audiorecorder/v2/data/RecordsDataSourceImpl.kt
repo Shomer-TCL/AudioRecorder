@@ -40,6 +40,12 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Every column of `records`, with the waveform (`amps`) replaced by an empty value. */
+private const val RECORD_COLUMNS_WITHOUT_WAVEFORM =
+    "id, name, duration, created, added, removed, path, format, size, sampleRate, " +
+        "channelCount, bitrate, isBookmarked, isWaveformProcessed, isMovedToRecycle, " +
+        "'' AS amps, description"
+
 @SuppressWarnings("TooGenericExceptionCaught")
 @Singleton
 class RecordsDataSourceImpl @Inject internal constructor(
@@ -98,10 +104,27 @@ class RecordsDataSourceImpl @Inject internal constructor(
         sortOrder: SortOrder,
         filter: RecordsFilter,
         searchQuery: String,
+    ): List<Record> = queryRecordsPage("*", page, pageSize, sortOrder, filter, searchQuery)
+
+    override suspend fun getRecordsWithoutWaveform(
+        page: Int,
+        pageSize: Int,
+        sortOrder: SortOrder,
+    ): List<Record> = queryRecordsPage(
+        RECORD_COLUMNS_WITHOUT_WAVEFORM, page, pageSize, sortOrder, RecordsFilter(), ""
+    )
+
+    private fun queryRecordsPage(
+        columns: String,
+        page: Int,
+        pageSize: Int,
+        sortOrder: SortOrder,
+        filter: RecordsFilter,
+        searchQuery: String,
     ): List<Record> {
         val args = mutableListOf<Any>()
         val sb = StringBuilder()
-        sb.append("SELECT * FROM records")
+        sb.append("SELECT $columns FROM records")
         sb.append(" WHERE isMovedToRecycle = 0")
         if (filter.bookmarkedOnly) {
             sb.append(" AND isBookmarked = 1")

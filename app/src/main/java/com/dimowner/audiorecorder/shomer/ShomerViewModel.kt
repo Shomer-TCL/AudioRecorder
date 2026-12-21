@@ -847,7 +847,7 @@ class ShomerViewModel @Inject constructor(
         val sortOrder = prefs.recordsSortOrder
         viewModelScope.launch {
             val list = withContext(io) {
-                try { records.getRecords(1, LIST_PAGE_SIZE, sortOrder) }
+                try { records.getRecordsWithoutWaveform(1, LIST_PAGE_SIZE, sortOrder) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { Timber.e(e); null }
             }
