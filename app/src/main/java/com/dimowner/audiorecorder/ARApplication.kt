@@ -60,6 +60,8 @@ class ARApplication : Application() {
             Timber.plant(DebugTree())
         }
         super.onCreate()
+        // TCL's soft-key strip (MenuBar) is kept out of every window: built for that phone only.
+        TclMenuBar.install(this)
         PACKAGE_NAME = applicationContext.packageName
         applicationHandler = Handler(applicationContext.mainLooper)
         screenWidthDp = AndroidUtils.pxToDp(
