@@ -83,4 +83,20 @@ class ShomerRecorderRegressionTest {
             attemptTrashChange<Unit> { throw CancellationException("cancelled") }
         }
     }
+
+    @Test
+    fun softKeyLabelsNameWhatTheKeysDo() {
+        val idle = ShomerState()
+        assertEquals("Menu", softLeft(idle))
+        assertEquals("", softRight(idle))
+        assertEquals("Pause", softRight(idle.copy(isRecording = true)))
+        assertEquals("Resume", softRight(idle.copy(isRecording = true, recordingPaused = true)))
+        val menu = idle.copy(overlays = listOf(Overlay.Menu("Menu", listOf(MenuItem("Settings") {}))))
+        // Left closes every menu, right steps back one.
+        assertEquals("Close", softLeft(menu))
+        assertEquals("Back", softRight(menu))
+        val trash = idle.copy(overlays = listOf(Overlay.Trash(emptyList())))
+        assertEquals("Menu", softLeft(trash))
+        assertEquals("Back", softRight(trash))
+    }
 }

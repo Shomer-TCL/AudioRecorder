@@ -74,11 +74,13 @@ fun ShomerScreen(vm: ShomerViewModel) {
     }
 }
 
-private fun softLeft(st: ShomerState): String = when (val o = st.topOverlay) {
+/** The left soft-key label; each one names what [ShomerViewModel] does with that key there. */
+internal fun softLeft(st: ShomerState): String = when (val o = st.topOverlay) {
     null -> "Menu"
     is Overlay.Rename -> "Save"
     is Overlay.Trash -> "Menu"
-    is Overlay.Menu -> ""
+    // The left soft key closes every open menu at once (the right one steps back one).
+    is Overlay.Menu -> "Close"
     is Overlay.Info -> ""
 }
 
@@ -98,7 +100,7 @@ private fun centreLabel(st: ShomerState): String = when (val o = st.topOverlay) 
     }
 }
 
-private fun softRight(st: ShomerState): String = when (st.topOverlay) {
+internal fun softRight(st: ShomerState): String = when (st.topOverlay) {
     is Overlay.Menu, is Overlay.Trash -> "Back"
     is Overlay.Rename -> "Cancel"
     is Overlay.Info -> "Back"
