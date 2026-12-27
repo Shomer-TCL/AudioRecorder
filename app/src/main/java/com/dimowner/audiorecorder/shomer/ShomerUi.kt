@@ -39,6 +39,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -135,7 +136,7 @@ private fun TabBar(st: ShomerState, c: ShomerColors) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    label, color = if (on) c.highlightText else c.subText, fontSize = 16.sp,
+                    label, color = if (on) c.highlightText else if (c.stroke == Color.Unspecified) c.barText else c.subText, fontSize = 16.sp,
                     fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                 )
             }
@@ -312,9 +313,10 @@ private fun OverlayView(o: Overlay, c: ShomerColors, vm: ShomerViewModel) {
                         value = o.text,
                         onValueChange = { vm.setRenameText(it) },
                         singleLine = true,
-                        textStyle = TextStyle(color = c.text, fontSize = 16.sp),
-                        cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth().background(c.highlight).padding(6.dp).focusRequester(fr),
+                        textStyle = TextStyle(color = c.highlightText, fontSize = 16.sp),
+                        cursorBrush = SolidColor(c.highlightText),
+                        modifier = Modifier.fillMaxWidth().background(c.highlight)
+                            .border(2.dp, c.stroke.takeOrElse { c.accent }).padding(6.dp).focusRequester(fr),
                     )
                     Spacer(Modifier.height(6.dp))
                     Text("Back deletes a letter.", color = c.subText, fontSize = 13.sp)

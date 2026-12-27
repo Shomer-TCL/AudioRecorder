@@ -115,7 +115,7 @@
    ]
   },
   {
-   "name": "14-teal-dark",
+   "name": "14-teal-light",
    "keys": [
     "DPAD_LEFT",
     "sleep 1",
@@ -141,12 +141,12 @@
    ]
   },
   {
-   "name": "15-teal-light",
+   "name": "15-teal-dark",
    "keys": [
     "DPAD_DOWN",
     "DPAD_CENTER",
     "sleep 1",
-    "DPAD_DOWN",
+    "DPAD_UP",
     "DPAD_CENTER",
     "sleep 1"
    ]
