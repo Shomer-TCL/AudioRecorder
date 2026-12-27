@@ -64,17 +64,17 @@ fun shomerColors(index: Int, dark: Boolean): ShomerColors {
     }
     if (!dark && index == SHOMER_THEME_INDEX) {
         return ShomerColors(
-            background = Color(0xFFF3ECDD),
-            text = Color(0xFF1C222B),
-            subText = Color(0xFF565E6B),
-            bar = Color(0xFFE8DFCC),
-            barText = Color(0xFF1C222B),
-            highlight = Color(0xFFBDD3EE),
+            background = Color(0xFFE2ECF7),
+            text = Color(0xFF14202E),
+            subText = Color(0xFF4C5B70),
+            bar = Color(0xFFCFDFF0),
+            barText = Color(0xFF14202E),
+            highlight = Color(0xFFA9CBF1),
             highlightText = Color(0xFF0A2540),
-            accent = Color(0xFF1F5FBF),
-            track = Color(0xFFCFC3A8),
-            bad = Color(0xFFB3261E),
-            stroke = Color(0xFF1F5FBF),
+            accent = Color(0xFF1B57B0),
+            track = Color(0xFFB4C8E0),
+            bad = Color(0xFFAE231B),
+            stroke = Color(0xFF1B57B0),
         )
     }
     return if (dark) {

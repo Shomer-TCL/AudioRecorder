@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The first frame, before the app draws. -->
 <resources>
-    <color name="shomer_page">#F3ECDD</color>
+    <color name="shomer_page">#E2ECF7</color>
     <bool name="shomer_light_bar">true</bool>
 </resources>
