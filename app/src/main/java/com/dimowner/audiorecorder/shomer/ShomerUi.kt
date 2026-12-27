@@ -4,6 +4,9 @@
  */
 package com.dimowner.audiorecorder.shomer
 
+import android.app.Activity
+import android.graphics.drawable.ColorDrawable
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -34,6 +38,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +60,10 @@ import java.util.Locale
 @Composable
 fun ShomerScreen(vm: ShomerViewModel) {
     val st = vm.state.value
-    val c = shomerColors(st.themeIndex, st.dark)
+    val dark = if (st.followSystem) isSystemInDarkTheme() else st.dark
+    val c = shomerColors(st.themeIndex, dark)
+    val view = LocalView.current
+    LaunchedEffect(c) { (view.context as? Activity)?.showBars(c, st.themeIndex == SHOMER_THEME_INDEX) }
     Column(Modifier.fillMaxSize().background(c.background)) {
         TabBar(st, c)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -160,7 +170,7 @@ private fun RecordScreen(st: ShomerState, c: ShomerColors) {
     ) {
         Text(
             status, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-            color = if (st.isRecording && !st.recordingPaused) Color(0xFFFF5252) else c.text,
+            color = if (st.isRecording && !st.recordingPaused) c.bad else c.text,
         )
         Text(
             formatTime(if (st.isRecording) st.recordingElapsedMs else 0), fontSize = 40.sp,
@@ -180,7 +190,7 @@ private fun Meter(level: Float, c: ShomerColors) {
     Box(Modifier.fillMaxWidth().height(12.dp).background(c.track)) {
         Box(
             Modifier.fillMaxWidth(level.coerceIn(0f, 1f)).height(12.dp)
-                .background(if (level > 0.9f) Color(0xFFFF5252) else c.accent),
+                .background(if (level > 0.9f) c.bad else c.accent),
         )
     }
 }
@@ -261,7 +271,7 @@ private fun OverlayView(o: Overlay, c: ShomerColors, vm: ShomerViewModel) {
                 val it = o.items[i]
                 val fg = if (on) c.highlightText else c.text
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (it.checked) Text("● ", color = c.accent, fontSize = 16.sp)
+                    if (it.checked) Text("● ", color = if (on) fg else c.accent, fontSize = 16.sp)
                     Column(Modifier.weight(1f)) {
                         Text(it.label, color = fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         it.value?.let { v ->
@@ -327,6 +337,18 @@ private fun SelectList(count: Int, selected: Int, c: ShomerColors, row: @Composa
             ) { row(i, on) }
         }
     }
+}
+
+/** The page colour behind the screen and the status bar; the other colours keep the black bar. */
+@Suppress("DEPRECATION")
+private fun Activity.showBars(c: ShomerColors, shomer: Boolean) {
+    window.setBackgroundDrawable(ColorDrawable(c.background.toArgb()))
+    val bar = if (shomer) c.background else Color.Black
+    window.statusBarColor = bar.toArgb()
+    val old = window.decorView.systemUiVisibility
+    window.decorView.systemUiVisibility =
+        if (bar.luminance() > 0.5f) old or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        else old and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
 }
 
 @Suppress("unused")

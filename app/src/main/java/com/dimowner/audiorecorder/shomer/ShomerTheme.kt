@@ -7,6 +7,7 @@ package com.dimowner.audiorecorder.shomer
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 
 data class ThemeColour(val name: String, val color: Color)
 
@@ -38,6 +39,8 @@ data class ShomerColors(
     val highlightText: Color,
     val accent: Color,
     val track: Color,
+    /** "Recording" and the top of the level bar. */
+    val bad: Color,
     /** Outline drawn round the selected row; Unspecified = none. */
     val stroke: Color = Color.Unspecified,
 )
@@ -55,21 +58,23 @@ fun shomerColors(index: Int, dark: Boolean): ShomerColors {
             highlightText = Color.White,
             accent = Color(0xFF3D8BFF),
             track = Color(0xFF2A313C),
+            bad = Color(0xFFFF5252),
             stroke = Color(0xFF3D8BFF),
         )
     }
     if (!dark && index == SHOMER_THEME_INDEX) {
         return ShomerColors(
-            background = Color(0xFFF2F4F7),
-            text = Color(0xFF111111),
-            subText = Color(0xFF555555),
-            bar = Color(0xFF161B22),
-            barText = Color.White,
-            highlight = Color(0xFFDCE8FB),
-            highlightText = Color(0xFF111111),
-            accent = Color(0xFF3D8BFF),
-            track = Color(0xFFDDDDDD),
-            stroke = Color(0xFF3D8BFF),
+            background = Color(0xFFF3ECDD),
+            text = Color(0xFF1C222B),
+            subText = Color(0xFF565E6B),
+            bar = Color(0xFFE8DFCC),
+            barText = Color(0xFF1C222B),
+            highlight = Color(0xFFBDD3EE),
+            highlightText = Color(0xFF0A2540),
+            accent = Color(0xFF1F5FBF),
+            track = Color(0xFFCFC3A8),
+            bad = Color(0xFFB3261E),
+            stroke = Color(0xFF1F5FBF),
         )
     }
     return if (dark) {
@@ -84,6 +89,8 @@ fun shomerColors(index: Int, dark: Boolean): ShomerColors {
             highlightText = Color.White,
             accent = Color(0xFFFFD54F),
             track = Color.White.copy(alpha = 0.25f).compositeOver(c),
+            // Red can't be read on the red, orange and pink backgrounds.
+            bad = if (c.luminance() < 0.05f) Color(0xFFFF5252) else Color.White,
         )
     } else {
         ShomerColors(
@@ -96,6 +103,7 @@ fun shomerColors(index: Int, dark: Boolean): ShomerColors {
             highlightText = Color.White,
             accent = c,
             track = Color(0xFFDDDDDD),
+            bad = Color(0xFFB3261E),
         )
     }
 }
@@ -116,6 +124,14 @@ class ShomerPrefs(context: Context) {
     var themeIndex: Int
         get() = sp.getInt("theme_index", 0)
         set(v) = sp.edit().putInt("theme_index", v).apply()
+    /** Follow the phone's dark or light setting with the Shomer colours. */
+    var followSystem: Boolean
+        get() = sp.getBoolean("follow_system", true)
+        set(v) = sp.edit().putBoolean("follow_system", v).apply()
+    /** The first start with "Follow system" has looked at what was chosen before. */
+    var followApplied: Boolean
+        get() = sp.getBoolean("follow_system_applied", false)
+        set(v) = sp.edit().putBoolean("follow_system_applied", v).apply()
     var modernApplied: Boolean
         get() = sp.getBoolean("shomer_modern_applied", false)
         set(v) = sp.edit().putBoolean("shomer_modern_applied", v).apply()

@@ -1,0 +1,195 @@
+{
+ "setup": [],
+ "screens": [
+  {
+   "name": "01-ready",
+   "keys": [
+    "sleep 3"
+   ],
+   "start": "am start -W -n com.shomer.recorder/com.dimowner.audiorecorder.shomer.ShomerActivity"
+  },
+  {
+   "name": "02-recording",
+   "keys": [
+    "DPAD_CENTER",
+    "sleep 4"
+   ]
+  },
+  {
+   "name": "03-recording-after-switch",
+   "keys": [
+    "sh:if cmd uimode night | grep -q yes; then cmd uimode night no; else cmd uimode night yes; fi",
+    "sleep 3"
+   ]
+  },
+  {
+   "name": "04-saved",
+   "keys": [
+    "sh:if cmd uimode night | grep -q yes; then cmd uimode night no; else cmd uimode night yes; fi",
+    "sleep 3",
+    "DPAD_CENTER",
+    "sleep 2"
+   ]
+  },
+  {
+   "name": "05-menu",
+   "keys": [
+    "SOFT_LEFT",
+    "DPAD_DOWN"
+   ]
+  },
+  {
+   "name": "06-theme-list",
+   "keys": [
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_CENTER",
+    "sleep 1",
+    "DPAD_DOWN"
+   ]
+  },
+  {
+   "name": "07-shomer-light",
+   "keys": [
+    "DPAD_CENTER",
+    "sleep 1"
+   ]
+  },
+  {
+   "name": "08-list",
+   "keys": [
+    "DPAD_CENTER",
+    "sleep 1",
+    "DPAD_UP",
+    "DPAD_CENTER",
+    "SOFT_LEFT",
+    "DPAD_RIGHT",
+    "sleep 2"
+   ]
+  },
+  {
+   "name": "09-playing",
+   "keys": [
+    "DPAD_CENTER",
+    "sleep 1"
+   ]
+  },
+  {
+   "name": "10-play-menu",
+   "keys": [
+    "SOFT_LEFT",
+    "DPAD_DOWN"
+   ]
+  },
+  {
+   "name": "11-rename",
+   "keys": [
+    "DPAD_DOWN",
+    "DPAD_CENTER",
+    "sleep 1",
+    "sh:input text new",
+    "sleep 1"
+   ]
+  },
+  {
+   "name": "12-rename-after-switch",
+   "keys": [
+    "sh:if cmd uimode night | grep -q yes; then cmd uimode night no; else cmd uimode night yes; fi",
+    "sleep 3"
+   ]
+  },
+  {
+   "name": "13-deleted",
+   "keys": [
+    "sh:if cmd uimode night | grep -q yes; then cmd uimode night no; else cmd uimode night yes; fi",
+    "sleep 3",
+    "SOFT_RIGHT",
+    "sleep 1",
+    "SOFT_RIGHT"
+   ]
+  },
+  {
+   "name": "14-teal-dark",
+   "keys": [
+    "DPAD_LEFT",
+    "sleep 1",
+    "SOFT_LEFT",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_CENTER",
+    "sleep 1",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_CENTER",
+    "sleep 1"
+   ]
+  },
+  {
+   "name": "15-teal-light",
+   "keys": [
+    "DPAD_DOWN",
+    "DPAD_CENTER",
+    "sleep 1",
+    "DPAD_DOWN",
+    "DPAD_CENTER",
+    "sleep 1"
+   ]
+  },
+  {
+   "name": "16-follow-again",
+   "keys": [
+    "DPAD_UP",
+    "DPAD_CENTER",
+    "sleep 1",
+    "DPAD_UP",
+    "DPAD_UP",
+    "DPAD_UP",
+    "DPAD_UP",
+    "DPAD_UP",
+    "DPAD_CENTER",
+    "sleep 1"
+   ]
+  },
+  {
+   "name": "17-trash",
+   "keys": [
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_DOWN",
+    "DPAD_CENTER",
+    "sleep 2"
+   ]
+  },
+  {
+   "name": "18-trash-menu",
+   "keys": [
+    "SOFT_LEFT",
+    "sleep 1",
+    "DPAD_DOWN"
+   ]
+  },
+  {
+   "name": "19-question",
+   "keys": [
+    "DPAD_CENTER",
+    "sleep 1"
+   ]
+  }
+ ]
+}

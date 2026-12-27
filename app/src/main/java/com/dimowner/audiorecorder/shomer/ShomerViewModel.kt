@@ -85,6 +85,7 @@ data class ShomerState(
     val tab: Tab = Tab.RECORD,
     val dark: Boolean = true,
     val themeIndex: Int = 0,
+    val followSystem: Boolean = true,
     // Record
     val isRecording: Boolean = false,
     val recordingPaused: Boolean = false,
@@ -233,6 +234,7 @@ class ShomerViewModel @Inject constructor(
         s = s.copy(
             dark = prefs.isDarkTheme,
             themeIndex = shomerPrefs.themeIndex,
+            followSystem = shomerPrefs.followSystem,
             speed = PlaybackSpeed.entries.getOrElse(shomerPrefs.playbackSpeedIndex) { PlaybackSpeed.X1 },
         )
         player.setPlaybackSpeed(s.speed.value)
@@ -256,6 +258,12 @@ class ShomerViewModel @Inject constructor(
             shomerPrefs.themeIndex = SHOMER_THEME_INDEX
             prefs.isDarkTheme = true
             shomerPrefs.modernApplied = true
+        }
+        // Shomer + dark was set by the app itself, so it counts as "nothing chosen": follow the phone.
+        // Any other colour, or Dark mode turned off, was chosen by hand and stays.
+        if (!shomerPrefs.followApplied) {
+            shomerPrefs.followSystem = shomerPrefs.themeIndex == SHOMER_THEME_INDEX && prefs.isDarkTheme
+            shomerPrefs.followApplied = true
         }
         // The new UI never asks to rename after saving.
         prefs.askToRenameAfterRecordingStopped = false
@@ -481,6 +489,27 @@ class ShomerViewModel @Inject constructor(
         replaceTop(fresh.copy(selected = top.selected.coerceAtMost(fresh.items.size - 1)))
     }
 
+    /** [dark] null = keep the light or dark that is set now. */
+    private class ThemeChoice(val label: String, val index: Int, val follow: Boolean, val dark: Boolean?) {
+        fun on(st: ShomerState) = index == st.themeIndex && follow == st.followSystem &&
+            (follow || dark == null || dark == st.dark)
+    }
+
+    private fun themeChoices(): List<ThemeChoice> = listOf(
+        ThemeChoice("Follow system", SHOMER_THEME_INDEX, true, null),
+        ThemeChoice("Shomer Light", SHOMER_THEME_INDEX, false, false),
+        ThemeChoice("Shomer Dark", SHOMER_THEME_INDEX, false, true),
+    ) + THEME_COLOURS.mapIndexedNotNull { i, t ->
+        if (i == SHOMER_THEME_INDEX) null else ThemeChoice(t.name, i, false, null)
+    }
+
+    private fun setTheme(t: ThemeChoice) {
+        shomerPrefs.themeIndex = t.index
+        shomerPrefs.followSystem = t.follow
+        t.dark?.let { prefs.isDarkTheme = it }
+        s = s.copy(themeIndex = t.index, followSystem = t.follow, dark = prefs.isDarkTheme)
+    }
+
     private fun choice(
         title: String,
         options: List<Pair<String, Boolean>>,
@@ -676,16 +705,17 @@ class ShomerViewModel @Inject constructor(
                 prefs.settingNamingFormat = names[it]
             }
         }
-        items += MenuItem("Theme colour", THEME_COLOURS.getOrNull(s.themeIndex)?.name, opensSub = true) {
-            choice("Theme colour", THEME_COLOURS.mapIndexed { i, t -> t.name to (i == s.themeIndex) }) {
-                shomerPrefs.themeIndex = it
-                s = s.copy(themeIndex = it)
-            }
+        val themes = themeChoices()
+        items += MenuItem("Theme", themes.firstOrNull { it.on(s) }?.label, opensSub = true) {
+            choice("Theme", themes.map { it.label to it.on(s) }) { setTheme(themes[it]) }
         }
-        items += MenuItem("Dark mode", if (s.dark) "On" else "Off", opensSub = true) {
-            choice("Dark mode", listOf("On" to s.dark, "Off" to !s.dark)) {
-                prefs.isDarkTheme = it == 0
-                s = s.copy(dark = it == 0)
+        // The Shomer looks are light or dark by themselves; the other colours have both.
+        if (s.themeIndex != SHOMER_THEME_INDEX) {
+            items += MenuItem("Dark mode", if (s.dark) "On" else "Off", opensSub = true) {
+                choice("Dark mode", listOf("On" to s.dark, "Off" to !s.dark)) {
+                    prefs.isDarkTheme = it == 0
+                    s = s.copy(dark = it == 0)
+                }
             }
         }
         items += MenuItem("Keep screen on", if (prefs.isKeepScreenOn) "On" else "Off", opensSub = true) {
