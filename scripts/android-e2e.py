@@ -1,6 +1,7 @@
 import pathlib
 import re
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -104,6 +105,9 @@ def playback_progress():
 
 
 def main():
+    group = sys.argv[1] if len(sys.argv) == 2 else "all"
+    if len(sys.argv) > 2 or group not in ("all", "room", "aac", "keypad"):
+        raise SystemExit("Use all, room, aac, or keypad")
     disposable_emulator()
     # No real audio. Keep the emulator's virtual audio device, but explicitly disable forwarding.
     result = adb("emu", "avd", "hostmicoff")
@@ -116,17 +120,27 @@ def main():
 
     # Deliberately exclude exact-bitrate assertions: an AAC encoder can compress silence
     # differently. These tests verify real recording timing, recovery, and SQLite behavior.
-    classes = ",".join((ROOM, AAC + "#pauseResumeProducesAGaplessTimeline",
-                        AAC + "#anInterruptedRecordingIsRestorable"))
-    command = ["adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", classes,
-               PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"]
-    result = subprocess.run(command, check=True, timeout=420, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True).stdout
-    (OUT / "instrumentation.txt").write_text(result, encoding="utf-8")
-    if not re.search(r"(?m)^OK \(29 tests\)\s*$", result):
-        raise RuntimeError("Expected 27 Room tests and two AAC tests to pass")
-    if re.search(r"INSTRUMENTATION_STATUS_CODE:\s*-[1-4]\b", result):
-        raise RuntimeError("Instrumentation reported a failed, ignored, or skipped test")
+    if group != "keypad":
+        groups = {
+            "room": (ROOM,),
+            "aac": (AAC + "#pauseResumeProducesAGaplessTimeline", AAC + "#anInterruptedRecordingIsRestorable"),
+            "all": (ROOM, AAC + "#pauseResumeProducesAGaplessTimeline", AAC + "#anInterruptedRecordingIsRestorable"),
+        }
+        classes = ",".join(groups[group])
+        expected = {"room": 27, "aac": 2, "all": 29}[group]
+        command = ["adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", classes,
+                   PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"]
+        result = subprocess.run(command, check=True, timeout=420, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True).stdout
+        (OUT / "instrumentation.txt").write_text(result, encoding="utf-8")
+        if not re.search(rf"(?m)^OK \({expected} tests\)\s*$", result):
+            raise RuntimeError(f"Expected {expected} tests to pass for {group}")
+        if re.search(r"INSTRUMENTATION_STATUS_CODE:\s*-[1-4]\b", result):
+            raise RuntimeError("Instrumentation reported a failed, ignored, or skipped test")
+
+        print(f"PASS: {group}, {expected} instrumentation tests")
+    if group in ("room", "aac"):
+        return
 
     adb("shell", "am", "force-stop", PACKAGE)
     adb("logcat", "-c")
@@ -144,7 +158,7 @@ def main():
     until("playback clock advances on the saved recording", playback_progress, seconds=20)
     key("BACK")
     check_crash(PACKAGE)
-    print("PASS: room and AAC instrumentation, then keypad recording, saving and playing emulator silence.")
+    print("PASS: keypad recording, saving and playing emulator silence.")
 
 
 if __name__ == "__main__":

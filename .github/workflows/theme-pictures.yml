@@ -6,9 +6,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  pictures:
+  build:
+    name: Shared theme APK
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -19,19 +21,104 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Restore pinned Android build tools
+        id: shomer_sdk
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-37.0
+            /usr/local/lib/android/sdk/build-tools/36.0.0
+          key: shomer-sdk-v2-android-37.0-bt36.0.0-${{ runner.os }}-${{ runner.arch }}
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platform-tools platforms;android-37.0'
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
+      - name: Save pinned Android build tools
+        if: github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/heads/shulem-')) && steps.shomer_sdk.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-37.0
+            /usr/local/lib/android/sdk/build-tools/36.0.0
+          key: ${{ steps.shomer_sdk.outputs.cache-primary-key }}
       - uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
-          cache-read-only: ${{ github.event_name == 'pull_request' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+          cache-read-only: ${{ github.event_name == 'pull_request' || (github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/shulem-')) }}
           gradle-home-cache-includes: |
             caches/modules-2
+            wrapper/dists
       - name: Build the debug APK
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleDebugConfigDebug
+          bash .github/scripts/gradle-retry.sh --no-daemon :app:assembleDebugConfigDebug
+      - name: Share exact build outputs and commit fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          part0=(app/build/outputs/apk/debugConfig/debug/*.apk)
+          test "${#part0[@]}" -eq 1
+          files=("${part0[0]}")
+          out="$RUNNER_TEMP/shared-theme-build"
+          mkdir -p "$out"
+          printf '%s\n' "$GITHUB_SHA" > "$out/commit.txt"
+          sha256sum -- "${files[@]}" > "$out/inputs.sha256"
+          tar -cf "$out/inputs.tar" -- "${files[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shared-theme-build
+          path: ${{ runner.temp }}/shared-theme-build
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  pictures:
+    name: Complete Android 11 theme sequence
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Retrieve this run's exact APKs and fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/shared-theme-build"
+          mkdir -p "$out"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name shared-theme-build --dir "$out"
+          test "$(cat "$out/commit.txt")" = "$GITHUB_SHA"
+          tar -xf "$out/inputs.tar"
+          sha256sum -c "$out/inputs.sha256"
+      - name: Free runner disk before restoring emulator image
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL"; df -h /
+      - name: Restore Android 11 system image
+        id: shomer_image
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: /usr/local/lib/android/sdk/system-images/android-30/default/x86_64
+          key: shomer-android11-aosp-x86_64-v2-${{ runner.os }}-${{ runner.arch }}
+      - name: Verify/install emulator packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install platform-tools emulator "system-images;android-30;default;x86_64"'
+      - name: Save Android 11 system image after successful install
+        if: github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/heads/shulem-')) && steps.shomer_image.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: /usr/local/lib/android/sdk/system-images/android-30/default/x86_64
+          key: ${{ steps.shomer_image.outputs.cache-primary-key }}
       - name: Take the pictures
         env:
           EMU_ARGS: -screen no-touch
@@ -39,10 +126,13 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           mkdir -p "$ANDROID_AVD_HOME"
-          apk=$(ls app/build/outputs/apk/debugConfig/debug/*.apk | head -1)
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/debugConfig/debug/*.apk)
+          (( ${#apks[@]} == 1 ))
+          apk="${apks[0]}"
           bash .github/theme/emulator.sh com.shomer.recorder "$apk" "$RUNNER_TEMP/pics"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: theme-pictures
+          name: theme-pictures-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pics
